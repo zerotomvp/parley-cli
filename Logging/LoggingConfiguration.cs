@@ -24,8 +24,12 @@ public static class LoggingConfiguration
         Environment.GetEnvironmentVariable(ConfigEnvironmentVariable) is { Length: > 0 } configured
             ? Path.GetFullPath(configured)
             : Path.Combine(ApplicationDirectory, ConfigFileName);
+    // DoNotVerify: without it, a missing config folder yields "" and a log folder relative to
+    // the working directory.
     public static string ApplicationDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "parley-cli");
+        Environment.GetFolderPath(
+            Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.DoNotVerify),
+        "parley-cli");
 
     public static LogEventLevel InitialLevel =>
         TraceEnabled ? LogEventLevel.Verbose : LogEventLevel.Information;
@@ -33,8 +37,9 @@ public static class LoggingConfiguration
     public static Logger CreateLogger(LoggingLevelSwitch levelSwitch)
     {
         var logDir = Path.Combine(ApplicationDirectory, "logs");
-        Directory.CreateDirectory(logDir);
 
+        // The file sink creates the folder itself; if it cannot, Serilog reports the failure to
+        // SelfLog and the tool logs to stderr only.
         return new LoggerConfiguration()
             .MinimumLevel.ControlledBy(levelSwitch)
             .Enrich.WithProperty("ProcessId", Environment.ProcessId)

@@ -47,8 +47,11 @@ rootCommand.Subcommands.Add(AdminCommand.Create());
 
 try
 {
-    var parseResult = rootCommand.Parse(args);
-    await UpdateChecker.CheckAndNotifyAsync(parseResult.CommandResult.Command.Name, Console.Error);
+    var parseResult = rootCommand.Parse(args, Cli.Parser);
+    // Only when the command itself runs: help, version and parse errors need neither the network
+    // nor the writable update cache.
+    if (parseResult.Action == parseResult.CommandResult.Command.Action)
+        await UpdateChecker.CheckAndNotifyAsync(parseResult.CommandResult.Command.Name, Console.Error);
     return await parseResult.InvokeAsync();
 }
 catch (Exception ex)
