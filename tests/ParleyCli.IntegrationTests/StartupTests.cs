@@ -84,6 +84,37 @@ public sealed class StartupTests
         Assert.DoesNotContain("do-not-print-this", result.Stdout + result.Stderr);
     }
 
+    [Fact]
+    public async Task Missing_home_and_config_folders_never_fall_back_to_the_working_directory()
+    {
+        using var cli = new CliSandbox();
+        // The caller chooses the working directory, so state planted there must never be read.
+        var cwd = Path.Combine(cli.Store, "cwd");
+        Directory.CreateDirectory(Path.Combine(cwd, "parley-cli"));
+        File.WriteAllText(Path.Combine(cwd, "parley-cli", "config.json"), """{"trace":true}""");
+        Directory.CreateDirectory(Path.Combine(cwd, ".parley", "channels"));
+        File.WriteAllText(Path.Combine(cwd, ".parley", "channels", "planted.jsonl"),
+            """{"ts":"2026-11-11T00:00:00Z","from":"author","sid":"s","text":"PLANTED","broadcast":true}""" + "\n");
+        cli.WorkingDirectory = cwd;
+        var environment = new Dictionary<string, string>
+        {
+            ["HOME"] = Path.Combine(cli.Store, "missing-home"),
+            ["XDG_CONFIG_HOME"] = Path.Combine(cli.Store, "missing-config"),
+            ["PARLEY_HOME"] = "",
+            ["PARLEY_CONFIG"] = ""
+        };
+
+        var result = await cli.RunWithEnvironmentAsync(environment, "messages", "log", "planted");
+
+        result.ShouldSucceed();
+        Assert.DoesNotContain("[trace]", result.Stderr);
+        Assert.DoesNotContain("PLANTED", result.Stdout + result.Stderr);
+        Assert.Contains("has no messages", result.Stderr);
+        Assert.Equal(
+            [Path.Combine(cwd, "parley-cli", "config.json")],
+            Directory.EnumerateFileSystemEntries(Path.Combine(cwd, "parley-cli")));
+    }
+
     private static Dictionary<string, string> ConfigFolder(string path) => new()
     {
         ["XDG_CONFIG_HOME"] = path

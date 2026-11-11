@@ -137,8 +137,12 @@ public sealed class ClaudeEndpointRegistry(ClaudeAgentDiscovery discovery)
     private static string ParleyHome()
     {
         var home = Environment.GetEnvironmentVariable("PARLEY_HOME");
+        // DoNotVerify: a missing home must not resolve to "" and a store in the working directory.
         return string.IsNullOrWhiteSpace(home)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".parley")
+            ? Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify),
+                ".parley")
             : Path.GetFullPath(home);
     }
 }

@@ -49,6 +49,9 @@ internal sealed class CliSandbox : IDisposable
 
     public string Store => _store;
 
+    /// <summary>The folder Parley runs from (default: the repository root).</summary>
+    public string? WorkingDirectory { get; set; }
+
     public async Task<CliResult> RunAsync(params string[] arguments) =>
         await Start(arguments).Completion;
 
@@ -70,7 +73,7 @@ internal sealed class CliSandbox : IDisposable
         var start = new ProcessStartInfo
         {
             FileName = _fileName,
-            WorkingDirectory = _root,
+            WorkingDirectory = WorkingDirectory ?? _root,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

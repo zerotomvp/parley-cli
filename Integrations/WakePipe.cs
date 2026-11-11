@@ -12,8 +12,12 @@ internal static class WakePipe
     internal static string Name(string harness, string sid)
     {
         var home = Environment.GetEnvironmentVariable("PARLEY_HOME");
+        // DoNotVerify: a missing home must not resolve to "" and a store in the working directory.
         if (string.IsNullOrWhiteSpace(home))
-            home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".parley");
+            home = Path.Combine(
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify),
+                ".parley");
         var identity = $"{Path.GetFullPath(home)}\n{sid}";
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
         return $"parley-{harness}-{hash[..24]}";

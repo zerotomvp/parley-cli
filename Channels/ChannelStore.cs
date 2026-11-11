@@ -40,9 +40,12 @@ public class ChannelStore
     public ChannelStore()
     {
         var home = Environment.GetEnvironmentVariable("PARLEY_HOME");
+        // DoNotVerify: a missing home must not resolve to "" and a store in the working directory.
         if (string.IsNullOrWhiteSpace(home))
             home = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".parley");
+                Environment.GetFolderPath(
+                    Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify),
+                ".parley");
         _root = home;
     }
 
