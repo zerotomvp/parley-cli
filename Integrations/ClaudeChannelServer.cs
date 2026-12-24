@@ -14,9 +14,10 @@ public sealed class ClaudeChannelServer
 {
     private const string LatestSupportedProtocol = "2025-11-25";
     private static readonly TimeSpan SocketCheckInterval = TimeSpan.FromMilliseconds(500);
-    private const string Instructions =
+    private static readonly string Instructions =
         "Parley channel events carry messages from other sessions. Each message starts with its " +
-        "channel, sender role, and sequence. A [closed] marker means no reply is expected.";
+        "channel, sender role, and sequence. A [closed] marker means no reply is expected. " +
+        AutomaticDelivery.RecoverGap("<channel>", "<role>");
 
     private readonly ClaudeEndpointRegistry endpointRegistry;
     private readonly ChannelStore store;
@@ -270,10 +271,10 @@ public sealed class ClaudeChannelServer
                 var writing = false;
                 try
                 {
-                    await delivery.DrainAsync(membership.Channel, membership.Role, sid, async (message, token) =>
+                    await delivery.DrainAsync(membership.Channel, membership.Role, sid, async (message, previous, token) =>
                     {
                         writing = true;
-                        await NotifyAsync(AutomaticDelivery.Format(membership.Channel, message), token);
+                        await NotifyAsync(AutomaticDelivery.Format(membership.Channel, message, previous), token);
                         writing = false;
                         return new(WakeStatus.Woken);
                     }, ct);

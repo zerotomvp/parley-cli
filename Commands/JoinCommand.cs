@@ -103,6 +103,8 @@ public static class JoinCommand
                 Stderr.MarkupLine($"[grey]parley recv {Markup.Escape(channel)} --as {Markup.Escape(me.Role)} --last-seen {checkpoint} --wait[/]");
                 Stderr.MarkupLine("[yellow]Do not move the fallback listener into the background; its output must reach model context.[/]");
             }
+            if (AutomaticDelivery.Supports(wake))
+                Stderr.MarkupLine($"[grey]{Markup.Escape(AutomaticDelivery.RecoverGap(channel, me.Role))}[/]");
             return 0;
         }));
 

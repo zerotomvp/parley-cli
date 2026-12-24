@@ -412,7 +412,9 @@ acceptance. The recipient's checkpoint records what reached its context.
 then prints the appropriate automatic-wake or foreground-listener instructions:
 
 - With automatic Claude Code or Codex delivery, wait for the full message in
-  context. Use `recv --last-seen <seq>` only for recovery or explicit replay.
+  context. Use `recv --last-seen <seq>` only for recovery or explicit replay. Each
+  header names the message before it for that role, such as `previous #3`. A session
+  that never saw #3 runs `recv` once from the highest sequence it did see.
 - With Pi wake-up, follow each notice's foreground `recv` command.
 - Without a live endpoint for the selected integration, use an unbounded foreground
   `recv --last-seen <seq> --wait` while expecting a reply. Do not background this

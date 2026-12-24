@@ -33,7 +33,7 @@ public sealed class CodexWakeClient : IWakeClient
 
     internal Task DeliverPendingAsync(AutomaticDelivery delivery, string channel, string role,
         string threadId, CancellationToken ct) => delivery.DrainAsync(channel, role, threadId,
-        (message, token) => ConnectAndInspectAsync(threadId, AutomaticDelivery.Format(channel, message),
+        (message, previous, token) => ConnectAndInspectAsync(threadId, AutomaticDelivery.Format(channel, message, previous),
             CreateClientMessageId(threadId, $"{message.Id}:{role}"), token), ct);
 
     private static async Task<WakeResult> ConnectAndInspectAsync(

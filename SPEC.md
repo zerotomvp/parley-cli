@@ -345,6 +345,26 @@ in the transcript for recovery using a prior `recv --last-seen` checkpoint or
 `messages show`. Transport acknowledgement and visibility in the model's context
 are separate events.
 
+The header of each automatically delivered message makes a loss between the two
+visible to the recipient:
+
+```text
+[Parley #5 · review-xyzab · from author · previous #3]
+```
+
+`previous` is the nearest earlier transcript record eligible for automatic delivery
+to the same role claim, so sequences that belong to other roles leave no apparent
+gap. The first message of a claim has no marker. The number is read from the
+transcript at submission. A dropped message is therefore never named, and
+simultaneous sends are numbered in transcript order. Separate Codex senders can
+submit out of that order, so a named message may still be on its way. A recipient
+whose context never held the previous message runs `recv --last-seen` once with the
+highest sequence it saw before the gap, or one less than the named sequence when it
+saw none. The latter bounds the replay after `/clear`. Submitted messages after that
+checkpoint are printed again, including the one that revealed the gap. The MCP
+server's instructions and the `join` output of a Claude Code or Codex role carry
+this rule.
+
 Pi continues to inject a notice with a sequence, channel, role, and a foreground
 `parley recv` command. The notice itself does not advance the model checkpoint.
 `wake: never` uses the filesystem transcript without notification.

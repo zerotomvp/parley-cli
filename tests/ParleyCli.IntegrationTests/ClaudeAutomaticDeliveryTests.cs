@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ParleyCli.IntegrationTests;
 
@@ -256,10 +257,96 @@ public sealed class ClaudeAutomaticDeliveryTests
             {
                 var seq = JsonDocument.Parse(sends[i].Stdout).RootElement.GetProperty("seq").GetInt32();
                 var role = i % 2 == 0 ? "sender" : "other";
-                Assert.Contains($"[Parley #{seq} · delivery · from {role}]\nbody-{i}\nsecond line {i}", received);
+                var previous = seq == 1 ? "" : $" · previous #{seq - 1}";
+                Assert.Contains($"[Parley #{seq} · delivery · from {role}{previous}]\nbody-{i}\nsecond line {i}", received);
             }
         }
         finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Header_names_the_previous_message_for_the_same_claim_only()
+    {
+        using var cli = new CliSandbox();
+        (await cli.RunAsync("join", "delivery", "--as", "sender", "--sid", "sender-sid", "--wake", "never")).ShouldSucceed();
+        (await SendAsync(cli, "sent before the claim")).ShouldSucceed();
+        (await cli.RunAsync("join", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--wake", "claude")).ShouldSucceed();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await InitializeAsync(channel.Process);
+            (await SendAsync(cli, "first")).ShouldSucceed();
+            Assert.Equal("[Parley #2 · delivery · from sender]\nfirst", await ReadNotificationAsync(channel.Process));
+            (await cli.RunAsync("send", "delivery", "--as", "sender", "--sid", "sender-sid",
+                "--to", "another-role", "-m", "not for the recipient")).ShouldSucceed();
+            (await SendAsync(cli, "retracted")).ShouldSucceed();
+            Assert.Equal("[Parley #4 · delivery · from sender · previous #2]\nretracted",
+                await ReadNotificationAsync(channel.Process));
+            // The next message reuses the retracted sequence and must not name the retracted message.
+            (await cli.RunAsync("drop", "delivery", "--as", "sender", "--sid", "sender-sid", "--yes")).ShouldSucceed();
+            (await SendAsync(cli, "replacement")).ShouldSucceed();
+            Assert.Equal("[Parley #4 · delivery · from sender · previous #2]\nreplacement",
+                await ReadNotificationAsync(channel.Process));
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Receive_from_before_a_gap_replays_the_submitted_messages_after_it()
+    {
+        using var cli = new CliSandbox();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await JoinAsync(cli);
+            await InitializeAsync(channel.Process);
+            foreach (var body in new[] { "seen body", "lost body", "body after the gap" })
+            {
+                (await SendAsync(cli, body)).ShouldSucceed();
+                Assert.Contains(body, await ReadNotificationAsync(channel.Process));
+            }
+            var states = Directory.GetFiles(Path.Combine(cli.Store, "channels", "delivery.deliveries"));
+            Assert.Equal(["Submitted", "Submitted", "Submitted"], states.Select(File.ReadAllText));
+
+            var recovered = await cli.RunAsync("recv", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--last-seen", "1");
+            recovered.ShouldSucceed();
+            Assert.DoesNotContain("seen body", recovered.Stdout);
+            Assert.Contains("lost body", recovered.Stdout);
+            Assert.Contains("body after the gap", recovered.Stdout);
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Channel_instructions_and_join_say_how_to_recover_a_gap()
+    {
+        using var cli = new CliSandbox();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await channel.Process.StandardInput.WriteLineAsync(
+                """{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18"}}""");
+            await channel.Process.StandardInput.FlushAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var response = JsonDocument.Parse((await channel.Process.StandardOutput.ReadLineAsync(timeout.Token))!);
+            var instructions = response.RootElement.GetProperty("result").GetProperty("instructions").GetString();
+            Assert.Contains("previous #N", instructions);
+            Assert.Contains("parley recv <channel> --as <role> --last-seen <seq> once, in the foreground", instructions);
+        }
+        finally { await StopAsync(channel); }
+
+        foreach (var wake in new[] { "claude", "codex", "pi", "never" })
+        {
+            var join = await cli.RunAsync("join", "guidance", "--as", wake, "--sid", $"{wake}-sid", "--wake", wake);
+            join.ShouldSucceed();
+            var guidance = Regex.Replace(join.Stderr, @"\s+", " ");
+            if (wake is "claude" or "codex")
+            {
+                Assert.Contains("previous #N", guidance);
+                Assert.Contains($"parley recv guidance --as {wake} --last-seen <seq> once, in the foreground", guidance);
+            }
+            else Assert.DoesNotContain("previous #N", guidance);
+        }
     }
 
     [Fact]

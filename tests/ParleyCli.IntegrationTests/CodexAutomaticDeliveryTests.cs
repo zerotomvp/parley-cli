@@ -61,6 +61,8 @@ public sealed class CodexAutomaticDeliveryTests
         await server.WaitForSubmissionsAsync(2);
         Assert.Contains("first pending", Text(server.SubmittedPayloads[0]));
         Assert.Contains("second pending", Text(server.SubmittedPayloads[1]));
+        Assert.Contains("[Parley #1 · codex-delivery · from author]", Text(server.SubmittedPayloads[0]));
+        Assert.Contains("[Parley #2 · codex-delivery · from author · previous #1]", Text(server.SubmittedPayloads[1]));
     }
 
     [Fact]

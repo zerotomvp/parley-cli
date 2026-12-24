@@ -11,8 +11,14 @@ internal sealed class AutomaticDelivery(ChannelStore store)
 {
     public static bool Supports(string? wake) => wake is "claude" or "codex";
 
-    public static string Format(string channel, Message message) =>
-        $"[Parley #{message.Seq} · {channel} · from {message.From}]"
+    public static string RecoverGap(string channel, string role) =>
+        "\"previous #N\" in a message header names the message sent to your role before it. If #N never reached "
+        + $"your context, run parley recv {channel} --as {role} --last-seen <seq> once, in the foreground, where "
+        + "<seq> is the highest sequence you saw before the gap, or N-1 if you saw none.";
+
+    public static string Format(string channel, Message message, int? previous) =>
+        $"[Parley #{message.Seq} · {channel} · from {message.From}"
+        + (previous is null ? "]" : $" · previous #{previous}]")
         + (message.Closed == true ? " [closed]" : "") + "\n" + message.Text;
 
     public static bool IsFor(Message message, RosterEntryWire? membership) =>
@@ -21,7 +27,7 @@ internal sealed class AutomaticDelivery(ChannelStore store)
             && target.Claim == membership.DeliveryClaim) == true;
 
     public async Task DrainAsync(string channel, string role, string sid,
-        Func<Message, CancellationToken, Task<WakeResult>> submit, CancellationToken ct)
+        Func<Message, int?, CancellationToken, Task<WakeResult>> submit, CancellationToken ct)
     {
         foreach (var message in store.ReadAll(channel))
         {
@@ -30,15 +36,18 @@ internal sealed class AutomaticDelivery(ChannelStore store)
             if (membership?.Sid != sid || !IsFor(message, membership)) continue;
             if (!TryClaim(channel, role, message)) continue;
 
-            var current = store.ReadAll(channel).Find(entry => entry.Id == message.Id);
-            if (current is null || !IsFor(current, store.MembershipOf(channel, role)))
+            var transcript = store.ReadAll(channel);
+            var current = transcript.Find(entry => entry.Id == message.Id);
+            var recipient = store.MembershipOf(channel, role);
+            if (current is null || !IsFor(current, recipient))
             {
                 File.Delete(PathFor(channel, role, message));
                 continue;
             }
 
+            var previous = transcript.FindLast(entry => entry.Seq < current.Seq && IsFor(entry, recipient))?.Seq;
             WakeResult result;
-            try { result = await submit(current, ct); }
+            try { result = await submit(current, previous, ct); }
             catch
             {
                 SetState(channel, role, message, DeliveryState.Uncertain);
