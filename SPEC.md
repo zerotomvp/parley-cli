@@ -185,7 +185,8 @@ submissions. A lower checkpoint can replay submissions and CLI output that were
 already recorded when the receive began.
 
 `recv --wait` polls until a relevant message arrives. It is unbounded by default;
-`--timeout` returns exit code `2`. `send --wait` durably appends first, then waits for
+`--timeout` returns exit code `2`. A message whose automatic submission could not be
+confirmed ends the wait and is printed. `send --wait` durably appends first, then waits for
 a relevant peer message after the newly appended message and advances the sender's
 stored cursor when it prints that reply. Unlike `recv`, it has no model-supplied
 `--last-seen` checkpoint. Automatic submission and the CLI wait paths reserve a

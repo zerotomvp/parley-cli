@@ -110,6 +110,23 @@ public sealed class CodexAutomaticDeliveryTests
         }
     }
 
+    [Fact]
+    public async Task Waiting_receive_ends_with_a_message_whose_submission_was_not_confirmed()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        await using var server = new FakeCodexServer(["recipient-sid"], timeoutSubmissions: 1);
+        cli.ConfigureRunningCodex(server.SocketPath);
+        var receiver = cli.Start("recv", "codex-delivery", "--as", "reviewer", "--sid", "recipient-sid",
+            "--last-seen", "0", "--wait", "--timeout", "12");
+        await Task.Delay(1000);
+        (await SendAsync(cli, "unconfirmed body")).ShouldSucceed();
+        var received = await receiver.Completion;
+        received.ShouldSucceed();
+        Assert.Contains("unconfirmed body", received.Stdout);
+    }
+
     private static async Task JoinAsync(CliSandbox cli)
     {
         (await cli.RunAsync("join", "codex-delivery", "--as", "author", "--sid", "sender-sid", "--wake", "never")).ShouldSucceed();

@@ -102,6 +102,11 @@ public static class RecvCommand
                     : "[cyan]Waiting for a message (no timeout — Ctrl+C to stop)…[/]");
                 var (satisfied, waited) = await store.WaitForMessages(channel, timeout, messages =>
                 {
+                    // An unconfirmed submission may never have reached the model, so the wait ends with it.
+                    foreach (var message in messages.Where(message => message.Seq > lastSeen
+                                 && AutomaticDelivery.IsFor(message, membership)
+                                 && delivery.State(channel, me.Role, message) == DeliveryState.Uncertain))
+                        replay.Add(message.Id!);
                     read = delivery.ReadForContext(channel, me.Role, me.Sid, messages, receiveAfter, replay);
                     return read.Messages.Count > 0 || messages.Any(message => message.Seq > lastSeen
                         && AutomaticDelivery.IsFor(message, membership)
