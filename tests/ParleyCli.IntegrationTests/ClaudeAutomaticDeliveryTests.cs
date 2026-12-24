@@ -227,6 +227,37 @@ public sealed class ClaudeAutomaticDeliveryTests
         finally { await StopAsync(channel); }
     }
 
+    [Fact]
+    public async Task A_restarted_helper_stays_reachable_after_its_predecessor_exits()
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        var old = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        await InitializeAsync(old.Process);
+        await WaitForEndpointAsync(cli);
+        var current = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await InitializeAsync(current.Process);
+            await Task.Delay(1000);
+            await StopAsync(old);
+            await Task.Delay(1500);
+            (await SendAsync(cli, "after the restart")).ShouldSucceed();
+            Assert.Contains("after the restart", await ReadNotificationAsync(current.Process));
+        }
+        finally { await StopAsync(current); }
+    }
+
+    private static async Task WaitForEndpointAsync(CliSandbox cli)
+    {
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            if (Directory.EnumerateFiles(cli.Store, ".claude-*").Any()) return;
+            await Task.Delay(100);
+        }
+        throw new Xunit.Sdk.XunitException("The delivery endpoint did not appear.");
+    }
+
     private static async Task JoinAsync(CliSandbox cli)
     {
         (await cli.RunAsync("join", "delivery", "--as", "sender", "--sid", "sender-sid", "--wake", "never")).ShouldSucceed();

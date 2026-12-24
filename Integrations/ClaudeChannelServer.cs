@@ -13,6 +13,7 @@ namespace ParleyCli.Integrations;
 public sealed class ClaudeChannelServer
 {
     private const string LatestSupportedProtocol = "2025-11-25";
+    private static readonly TimeSpan SocketCheckInterval = TimeSpan.FromMilliseconds(500);
     private const string Instructions =
         "Parley channel events carry messages from other sessions. Each message starts with its " +
         "channel, sender role, and sequence. A [closed] marker means no reply is expected.";
@@ -145,7 +146,11 @@ public sealed class ClaudeChannelServer
                     pipeName, PipeDirection.InOut, 1,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 Log.Verbose("[trace] Claude pipe server instance {Instance} waiting for connection", current);
-                await pipe.WaitForConnectionAsync(ct);
+                if (!await WaitForClientAsync(pipe, WakePipe.SocketPath(pipeName), ct))
+                {
+                    Log.Verbose("[trace] Claude pipe server instance {Instance} lost its socket path; listening again", current);
+                    continue;
+                }
                 Log.Verbose("[trace] Claude pipe server instance {Instance} connected", current);
                 using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
                 await using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true)
@@ -203,6 +208,33 @@ public sealed class ClaudeChannelServer
             }
         }
         Log.Verbose("[trace] Claude pipe server loop cancelled; sid={Sid}", sid);
+    }
+
+    /// <summary>
+    /// Waits for a client, or returns false when the socket path is gone. Two helpers can overlap
+    /// under one session id while Claude restarts, and the one that exits removes the path the other
+    /// one bound, which would leave a listener nobody can reach.
+    /// </summary>
+    private static async Task<bool> WaitForClientAsync(
+        NamedPipeServerStream pipe, string? socketPath, CancellationToken ct)
+    {
+        if (socketPath is null)
+        {
+            await pipe.WaitForConnectionAsync(ct);
+            return true;
+        }
+
+        using var listening = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var connected = pipe.WaitForConnectionAsync(listening.Token);
+        while (await Task.WhenAny(connected, Task.Delay(SocketCheckInterval, ct)) != connected
+               && !ct.IsCancellationRequested)
+            if (!File.Exists(socketPath)) listening.Cancel();
+        try
+        {
+            await connected;
+            return true;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
     }
 
     private async Task EnsurePipeAliasAsync(string sid, CancellationToken ct)

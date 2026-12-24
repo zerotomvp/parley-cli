@@ -255,7 +255,9 @@ Claude Code uses the legacy handshake for channel notifications even when the
 client offers a newer revision. [Claude Code MCP channel documentation](https://code.claude.com/docs/en/mcp#push-messages-with-channels)
 
 Each pipe connection is isolated. A client that disconnects or faults cannot stop
-the channel subprocess from accepting later probes and wakes.
+the channel subprocess from accepting later probes and wakes. Two helpers can overlap
+under one session ID while Claude restarts. The one that exits removes the socket path,
+so a listening helper checks that its path still exists and binds it again when it is gone.
 
 Claude lifecycle transitions can change `CLAUDE_CODE_SESSION_ID` while leaving the
 MCP subprocess alive under its original environment. A successful Claude join

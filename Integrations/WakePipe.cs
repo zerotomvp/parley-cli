@@ -31,6 +31,13 @@ internal static class WakePipe
         return $"parley-{harness}-{hash[..24]}";
     }
 
+    /// <summary>The socket file behind a pipe name (.NET keeps unrooted names in the temporary
+    /// directory), or null on Windows, where pipes are not files.</summary>
+    internal static string? SocketPath(string pipeName) =>
+        OperatingSystem.IsWindows() ? null
+        : Path.IsPathRooted(pipeName) ? pipeName
+        : Path.Combine(Path.GetTempPath(), $"CoreFxPipe_{pipeName}");
+
     internal static async Task<WakeResult> SendAsync(
         string harness,
         string sid,
