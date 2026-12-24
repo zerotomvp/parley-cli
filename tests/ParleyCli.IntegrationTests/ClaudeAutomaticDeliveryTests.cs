@@ -228,6 +228,27 @@ public sealed class ClaudeAutomaticDeliveryTests
     }
 
     [Fact]
+    public async Task One_channel_with_unusable_delivery_state_does_not_stop_the_helper()
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        (await SendAsync(cli, "cannot be recorded")).ShouldSucceed();
+        // A file where the delivery directory belongs fails every claim on this channel.
+        await File.WriteAllTextAsync(Path.Combine(cli.Store, "channels", "delivery.deliveries"), "");
+        (await cli.RunAsync("join", "healthy", "--as", "sender", "--sid", "sender-sid", "--wake", "never")).ShouldSucceed();
+        (await cli.RunAsync("join", "healthy", "--as", "recipient", "--sid", "recipient-sid", "--wake", "claude")).ShouldSucceed();
+        (await cli.RunAsync("send", "healthy", "--as", "sender", "--sid", "sender-sid", "--to", "recipient", "-m", "healthy body")).ShouldSucceed();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await InitializeAsync(channel.Process);
+            Assert.Contains("healthy body", await ReadNotificationAsync(channel.Process));
+            Assert.False(channel.Process.HasExited);
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
     public async Task A_restarted_helper_stays_reachable_after_its_predecessor_exits()
     {
         using var cli = new CliSandbox();

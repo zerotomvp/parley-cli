@@ -263,11 +263,23 @@ public sealed class ClaudeChannelServer
             {
                 if (membership.Wake != "claude" || (channel is not null && membership.Channel != channel)
                     || (role is not null && membership.Role != role)) continue;
-                await delivery.DrainAsync(membership.Channel, membership.Role, sid, async (message, token) =>
+                var writing = false;
+                try
                 {
-                    await NotifyAsync(AutomaticDelivery.Format(membership.Channel, message), token);
-                    return new(WakeStatus.Woken);
-                }, ct);
+                    await delivery.DrainAsync(membership.Channel, membership.Role, sid, async (message, token) =>
+                    {
+                        writing = true;
+                        await NotifyAsync(AutomaticDelivery.Format(membership.Channel, message), token);
+                        writing = false;
+                        return new(WakeStatus.Woken);
+                    }, ct);
+                }
+                catch (Exception ex) when (!writing && ex is (IOException or UnauthorizedAccessException))
+                {
+                    // One channel's unusable files must not end delivery for the session's others.
+                    Log.Error(ex, "Could not deliver pending messages on {Channel} to {Role}",
+                        membership.Channel, membership.Role);
+                }
             }
         }
         finally { _submission.Release(); }
