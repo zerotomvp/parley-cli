@@ -98,6 +98,7 @@ public sealed class ClaudeAutomaticDeliveryTests
                 "--to", "recipient", "--close", "--json", "-m", body);
             sent.ShouldSucceed();
             Assert.Equal(1, JsonDocument.Parse(sent.Stdout).RootElement.GetProperty("seq").GetInt32());
+            Assert.Contains("submitted to recipient through Claude Code channel", sent.Stderr);
             Assert.Contains(body.Replace("\n", "\\n"), await File.ReadAllTextAsync(cli.Transcript("delivery")));
 
             var content = await ReadNotificationAsync(channel.Process);
@@ -116,8 +117,12 @@ public sealed class ClaudeAutomaticDeliveryTests
     {
         using var cli = new CliSandbox();
         await JoinAsync(cli);
-        (await SendAsync(cli, "pending one")).ShouldSucceed();
-        (await SendAsync(cli, "pending two")).ShouldSucceed();
+        foreach (var body in new[] { "pending one", "pending two" })
+        {
+            var sent = await SendAsync(cli, body);
+            sent.ShouldSucceed();
+            Assert.Contains("automatic delivery to recipient is pending", sent.Stderr.ReplaceLineEndings(" "));
+        }
         var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
         try
         {
@@ -228,6 +233,36 @@ public sealed class ClaudeAutomaticDeliveryTests
     }
 
     [Fact]
+    public async Task Concurrent_sends_to_a_live_session_all_arrive_with_their_own_sequence()
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        (await cli.RunAsync("join", "delivery", "--as", "other", "--sid", "other-sid", "--wake", "never")).ShouldSucceed();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await InitializeAsync(channel.Process);
+            const int count = 8;
+            var sends = await Task.WhenAll(Enumerable.Range(0, count).Select(i =>
+            {
+                var role = i % 2 == 0 ? "sender" : "other";
+                return cli.RunAsync("send", "delivery", "--as", role, "--sid", $"{role}-sid",
+                    "--to", "recipient", "--json", "-m", $"body-{i}\nsecond line {i}");
+            }));
+            foreach (var send in sends) send.ShouldSucceed();
+            var received = new List<string>();
+            while (received.Count < count) received.Add(await ReadNotificationAsync(channel.Process));
+            for (var i = 0; i < count; i++)
+            {
+                var seq = JsonDocument.Parse(sends[i].Stdout).RootElement.GetProperty("seq").GetInt32();
+                var role = i % 2 == 0 ? "sender" : "other";
+                Assert.Contains($"[Parley #{seq} · delivery · from {role}]\nbody-{i}\nsecond line {i}", received);
+            }
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
     public async Task One_channel_with_unusable_delivery_state_does_not_stop_the_helper()
     {
         using var cli = new CliSandbox();
@@ -290,6 +325,33 @@ public sealed class ClaudeAutomaticDeliveryTests
             Assert.Contains("rotated-sid", await File.ReadAllTextAsync(cli.Roster("delivery")));
             await InitializeAsync(channel.Process);
             Assert.Contains("pending across rotation", await ReadNotificationAsync(channel.Process));
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Messages_stored_by_an_earlier_release_stay_readable_once_and_are_not_submitted()
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        await File.WriteAllTextAsync(cli.Transcript("delivery"),
+            """{"ts":"2026-08-01T00:00:00.0000000+00:00","from":"sender","sid":"sender-sid","text":"stored earlier","to":["recipient"]}""" + "\n");
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await InitializeAsync(channel.Process);
+            (await SendAsync(cli, "sent now")).ShouldSucceed();
+            var content = await ReadNotificationAsync(channel.Process);
+            Assert.Contains("[Parley #2", content);
+            Assert.DoesNotContain("stored earlier", content);
+            // The model holds #2 only; the stored message must not hide behind that checkpoint.
+            var first = await cli.RunAsync("recv", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--last-seen", "2");
+            first.ShouldSucceed();
+            Assert.Contains("stored earlier", first.Stdout);
+            Assert.DoesNotContain("sent now", first.Stdout);
+            var second = await cli.RunAsync("recv", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--last-seen", "2");
+            second.ShouldSucceed();
+            Assert.DoesNotContain("stored earlier", second.Stdout);
         }
         finally { await StopAsync(channel); }
     }
