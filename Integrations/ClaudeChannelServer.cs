@@ -106,7 +106,11 @@ public sealed class ClaudeChannelServer
                     break;
                 case "notifications/initialized":
                     if (_initialized.TrySetResult())
-                        await SubmitPendingAsync(sid, null, null, ct);
+                    {
+                        // A session id rotation verified before this handshake moved its memberships.
+                        foreach (var current in _pipeAliases.Keys.Prepend(sid))
+                            await SubmitPendingAsync(current, null, null, ct);
+                    }
                     break;
                 case "ping":
                     await WriteAsync(new ClaudeMcpResponse<ClaudeEmptyResult>("2.0", request.Id, new()), ct);

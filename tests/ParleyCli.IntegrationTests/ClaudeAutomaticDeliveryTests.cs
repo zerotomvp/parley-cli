@@ -269,6 +269,31 @@ public sealed class ClaudeAutomaticDeliveryTests
         finally { await StopAsync(current); }
     }
 
+    [Fact]
+    public async Task Verified_session_rotation_keeps_pending_delivery()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var cli = new CliSandbox();
+        const string agents = """[{"pid":4242,"sessionId":"SID","startedAt":123456}]""";
+        cli.ConfigureClaudeAgents(agents.Replace("SID", "recipient-sid"));
+        await JoinAsync(cli);
+        (await SendAsync(cli, "pending across rotation")).ShouldSucceed();
+        // The endpoint exists but Claude has not finished initializing, so the message stays pending.
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await WaitForEndpointAsync(cli);
+            cli.UpdateClaudeAgents(agents.Replace("SID", "rotated-sid"));
+            var whoami = await cli.RunWithEnvironmentAsync(new Dictionary<string, string>
+                { ["CLAUDE_CODE_SESSION_ID"] = "rotated-sid" }, "whoami");
+            whoami.ShouldSucceed();
+            Assert.Contains("rotated-sid", await File.ReadAllTextAsync(cli.Roster("delivery")));
+            await InitializeAsync(channel.Process);
+            Assert.Contains("pending across rotation", await ReadNotificationAsync(channel.Process));
+        }
+        finally { await StopAsync(channel); }
+    }
+
     private static async Task WaitForEndpointAsync(CliSandbox cli)
     {
         for (var attempt = 0; attempt < 100; attempt++)
