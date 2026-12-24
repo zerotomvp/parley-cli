@@ -663,6 +663,11 @@ Claude's real `/clear`, `/compact`, and resume boundaries have a repeatable
 [manual lifecycle smoke test](docs/claude-lifecycle-smoke.md); the process-level suite
 also simulates the confirmed in-process SID rotation.
 
+`scripts/live-claude-delivery.py` starts a real interactive Claude session on Haiku with
+an isolated store and checks in Claude's own transcript that messages reached the model.
+It takes no arguments, needs a signed-in Claude Code and a Release build, and uses a few
+short turns. `scripts/test-live-claude-delivery.py` tests its logic without Claude.
+
 Self-contained releases currently remain untrimmed. Strict full-trim analysis is
 clean for Parley's code but Serilog's runtime type loading and object destructuring
 produce `IL2057`/`IL2072`; suppressing those warnings would make the artifact less

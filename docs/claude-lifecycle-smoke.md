@@ -2,7 +2,9 @@
 
 This manual check covers the lifecycle boundary owned by Claude Code. The automated
 integration suite simulates the same SID transition, but it cannot issue `/clear` to
-an interactive Claude session.
+an interactive Claude session. `scripts/live-claude-delivery.py` automates delivery during
+start-up, while idle and busy, across stop and resume, and after `/clear`. The steps
+below also cover membership rotation, `/compact`, and the negative cases.
 
 1. Install the checkout to an isolated path and point the Parley MCP server at that
    executable:
