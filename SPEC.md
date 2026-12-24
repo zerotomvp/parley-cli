@@ -192,7 +192,8 @@ stored cursor when it prints that reply. Unlike `recv`, it has no model-supplied
 `--last-seen` checkpoint. Automatic submission and the CLI wait paths reserve a
 message before emitting it, so a foreground wait can race delivery without printing
 the same message a second time. When the integration takes the message, the wait exits
-with code 0 and an empty stdout, and stderr names the sequence. A timeout must never cause a resend.
+with code 0 without printing the body, and stderr names the sequence. A timeout must
+never cause a resend.
 
 The wait loop deliberately polls and re-reads every 200 ms instead of using
 `FileSystemWatcher`:
