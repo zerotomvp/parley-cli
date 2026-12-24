@@ -330,7 +330,9 @@ class Check:
         return next((record for record in self.context() if token in self.text(record)), None)
 
     def idle(self):
-        turns = [record for record in self.records() if record.get("type") in ("user", "assistant", "attachment")]
+        # Claude adds other attachments, such as a prompt snapshot, after a finished reply.
+        turns = [record for record in self.records() if record.get("type") in ("user", "assistant")
+                 or (record.get("attachment") or {}).get("type") == "queued_command"]
         return not turns or (turns[-1]["type"] == "assistant"
                              and turns[-1]["message"].get("stop_reason") == "end_turn")
 

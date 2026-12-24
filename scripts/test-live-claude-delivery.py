@@ -103,6 +103,7 @@ class FakeClaude:
         time.sleep(seconds)
         self.write("assistant", message={"role": "assistant", "model": "fake", "stop_reason": "end_turn",
                                          "content": [{"type": "text", "text": "ok"}]})
+        self.write("attachment", attachment={"type": "prompt_snapshot"})
 
     def turns(self):
         while True:
