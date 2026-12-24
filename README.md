@@ -193,8 +193,9 @@ fallback.
 Distinct sessions must use distinct roles. A role's wake type is immutable, including
 under `--force`; use another role name when changing harnesses. A claim held by
 another session is rejected. After a same-harness runtime restart, reclaim the role
-with `join --force`; a new session's receive position starts at the current end of
-the transcript so it resumes forward rather than draining the historical backlog.
+with `join --force`; a new session's receive position starts where the previous
+session stopped receiving, so it resumes forward rather than draining the historical
+backlog.
 
 Use `parley members list <channel>` to inspect one channel's current ownership. To
 discover every active channel and role held by the current session, run:
@@ -407,6 +408,10 @@ sender status distinguishes submission to the harness, a pending message, and an
 unconfirmed submission. A pending message remains eligible for automatic catch-up
 while the addressed membership is active. A harness submission confirms transport
 acceptance. The recipient's checkpoint records what reached its context.
+
+Messages sent to a role before a session claimed it are not delivered automatically.
+`join` says how many of them are unread, lists their sequences, and prints the `recv`
+command that shows them.
 
 `join` reports the persisted wake type separately from current endpoint availability,
 then prints the appropriate automatic-wake or foreground-listener instructions:

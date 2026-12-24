@@ -41,6 +41,7 @@ public static class JoinCommand
             HarnessCatalog.TraceDetection();
             var store = Cli.Services.GetRequiredService<ChannelStore>();
             var wakeClients = Cli.Services.GetRequiredService<WakeClientFactory>();
+            var delivery = Cli.Services.GetRequiredService<AutomaticDelivery>();
             var claudeSessions = Cli.Services.GetRequiredService<ClaudeSessionResolver>();
 
             var channel = ChannelStore.Validate("channel", pr.GetValue(channelArg)!);
@@ -59,7 +60,8 @@ public static class JoinCommand
                 claudeEndpoint = await claudeSessions.EnsureEndpointAsync(me.Sid, claudeProcess, ct);
             }
 
-            var result = store.Join(channel, me.Role, me.Sid, wake, force, claudeProcess);
+            var result = store.Join(channel, me.Role, me.Sid, wake, force, claudeProcess,
+                owner => delivery.ReceivedThrough(channel, me.Role, owner));
             var msg = result switch
             {
                 ChannelStore.JoinResult.AlreadyYours => $"already holds role [blue]{Markup.Escape(me.Role)}[/]",
@@ -105,10 +107,24 @@ public static class JoinCommand
             }
             if (AutomaticDelivery.Supports(wake))
                 Stderr.MarkupLine($"[grey]{Markup.Escape(AutomaticDelivery.RecoverGap(channel, me.Role))}[/]");
+            NoteEarlierMessages(channel, me.Role, delivery.FindEarlier(channel, me.Role, me.Sid));
             return 0;
         }));
 
         return command;
+    }
+
+    private static void NoteEarlierMessages(string channel, string role, EarlierMessages earlier)
+    {
+        const int listed = 10;
+        var count = earlier.Sequences.Count;
+        if (count == 0) return;
+        var sequences = string.Join(", ", earlier.Sequences.Take(listed).Select(seq => $"#{seq}"))
+            + (count > listed ? $" and {count - listed} more" : "");
+        Stderr.MarkupLine($"[yellow]Note:[/] {count} earlier {(count == 1 ? "message" : "messages")} for [blue]{Markup.Escape(role)}[/] "
+            + $"{(count == 1 ? "is" : "are")} unread and will not be delivered automatically: {sequences}. To read {(count == 1 ? "it" : "them")}, run once, in the foreground:");
+        // Written directly because the console wraps long lines, which would break the command.
+        Console.Error.WriteLine($"parley recv {channel} --as {role} --last-seen {earlier.LastSeen}");
     }
 
     private static string ResolveWake(string requested)

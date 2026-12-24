@@ -7,6 +7,9 @@ internal enum DeliveryState { Pending, InProgress, Submitted, Received, Uncertai
 
 internal sealed record ContextRead(List<Message> Messages, List<Message> Claimed);
 
+/// <summary>Messages a joining session must receive itself, and the checkpoint that prints them.</summary>
+internal sealed record EarlierMessages(IReadOnlyList<int> Sequences, int LastSeen);
+
 internal sealed class AutomaticDelivery(ChannelStore store)
 {
     public static bool Supports(string? wake) => wake is "claude" or "codex";
@@ -97,6 +100,41 @@ internal sealed class AutomaticDelivery(ChannelStore store)
         }
         return new(messages, claimed);
     }
+
+    /// <summary>
+    /// The messages a nonblocking receive from <see cref="EarlierMessages.LastSeen"/> prints and
+    /// automatic delivery never submits to the current claim. Pending messages of that claim are
+    /// left out because automatic delivery still owns them.
+    /// </summary>
+    public EarlierMessages FindEarlier(string channel, string role, string sid)
+    {
+        var membership = store.MembershipOf(channel, role);
+        var cursor = store.GetCursor(channel, sid);
+        var addressed = store.ReadAll(channel).Where(message => message.IsFor(role)
+            && !store.IsSameSession(channel, message.Sid, sid)).ToLookup(message => IsFor(message, membership));
+        var claimed = addressed[true].Select(message => (message.Seq, State: State(channel, role, message))).ToList();
+        // Starting above every delivered message keeps the receive from replaying them.
+        var lastSeen = claimed.Where(message => IsDelivered(message.State))
+            .Select(message => message.Seq).Append(cursor).Max();
+        var sequences = addressed[false].Where(message => message.Seq > cursor).Select(message => message.Seq)
+            .Concat(claimed.Where(message => message.Seq > lastSeen && message.State == DeliveryState.Uncertain)
+                .Select(message => message.Seq));
+        return new(sequences.Order().ToList(), lastSeen);
+    }
+
+    /// <summary>The last sequence before the first message for the role that its owner never received.</summary>
+    public int ReceivedThrough(string channel, string role, RosterEntryWire owner)
+    {
+        var transcript = store.ReadAll(channel);
+        var cursor = store.GetCursor(channel, owner.Sid);
+        var missed = transcript.Find(message => message.IsFor(role)
+            && !store.IsSameSession(channel, message.Sid, owner.Sid)
+            && !(IsFor(message, owner) ? IsDelivered(State(channel, role, message)) : message.Seq <= cursor));
+        return missed is null ? transcript.Count : missed.Seq - 1;
+    }
+
+    private static bool IsDelivered(DeliveryState state) =>
+        state is DeliveryState.Submitted or DeliveryState.Received;
 
     public DeliveryState State(string channel, string role, Message message)
     {

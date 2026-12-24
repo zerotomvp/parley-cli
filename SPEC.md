@@ -104,9 +104,13 @@ cross-harness reclaim. A participant changing harness must use another role name
 new channel and inform the other participants. `wake: never` remains an explicit
 filesystem-only choice and is not treated as a harness identity.
 
-On forced reclaim, a new SID with no cursor is initialized to the current transcript
-end. This makes a restarted participant resume with subsequent messages rather than
-replaying all history. An existing cursor is never moved. Role claims are
+On forced reclaim, a new SID with no cursor starts just before the first message for
+the role that the replaced session never received, or at the transcript end when it
+received them all. A message automatically delivered to the replaced claim counts as
+received when it was submitted or printed by the CLI; any other message counts when
+it lies within the replaced session's cursor. A restarted participant therefore
+resumes where its predecessor stopped rather than replaying all history. An existing
+cursor is never moved. Role claims are
 best-effort under concurrency: after append, Parley replays the roster and reports
 if a simultaneous claim won.
 
@@ -234,7 +238,14 @@ Claude Code and Codex receive the full body with its sender role, channel,
 transcript sequence, and optional final-message marker. Automatic delivery belongs
 to the role claim captured at append time. A removal or forced replacement ends
 delivery to the previous claim. A verified Claude SID rotation preserves the claim.
-Earlier messages remain available in the transcript.
+
+A message sent before a claim is never submitted to it. `join` ends with a notice
+that counts such unread messages, lists up to ten of their sequences, and gives the
+nonblocking `recv` command that prints them, without the bodies. The notice counts
+what that command prints apart from messages still pending for the claim, which
+automatic delivery owns. It thus includes broadcasts and unconfirmed submissions and
+leaves out the session's own messages. Joining again repeats the notice until the
+messages are received, and `join` prints none when there is nothing to read.
 
 For a recipient registered with `wake: claude`:
 

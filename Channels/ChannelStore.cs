@@ -207,9 +207,10 @@ public class ChannelStore
     /// different sid, a plain join is rejected; <paramref name="force"/> takes it over (for a session
     /// that restarted under a new sid). Idempotent if this sid already owns it. Best-effort under
     /// concurrency: after appending we re-read and, if we lost a simultaneous claim, report it.
+    /// <paramref name="receivedThrough"/> finds how far the replaced owner had received.
     /// </summary>
-    public JoinResult Join(string channel, string role, string sid, string wake, bool force = false,
-        ClaudeProcessCorrelation? claudeProcess = null)
+    public JoinResult Join(string channel, string role, string sid, string wake, bool force,
+        ClaudeProcessCorrelation? claudeProcess, Func<RosterEntryWire, int> receivedThrough)
     {
         Directory.CreateDirectory(ChannelsDir);
         var membership = MembershipOf(channel, role);
@@ -260,14 +261,14 @@ public class ChannelStore
             : owner == sid ? JoinResult.AlreadyYours
             : JoinResult.Reclaimed;
 
-        // On a forced reclaim under a *new* sid, start this session at the current end of the
-        // transcript so a later recv surfaces only messages that arrive *after* the reclaim — a
-        // restarted session resumes forward instead of re-draining the whole backlog. Cursors are
+        // On a forced reclaim under a *new* sid, start this session where the replaced owner
+        // stopped receiving — a restarted session resumes forward instead of re-draining the whole
+        // backlog, without losing what arrived while its predecessor was gone. Cursors are
         // keyed by sid, so a new sid otherwise reads from seq 0. Guarded on "no cursor yet" so we
         // never move an already-advanced cursor. A plain join (unclaimed role) is left at 0 so a
         // fresh participant still catches up from the start per the protocol.
         if (result == JoinResult.Reclaimed && !File.Exists(CursorPath(channel, sid)))
-            SetCursor(channel, sid, ReadAll(channel).Count);
+            SetCursor(channel, sid, receivedThrough(membership!));
 
         return result;
     }
