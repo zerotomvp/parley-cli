@@ -99,17 +99,21 @@ internal sealed class AutomaticDelivery(ChannelStore store)
             using var reader = new StreamReader(stream);
             var value = reader.ReadToEnd();
             return Enum.TryParse<DeliveryState>(value, out var state) ? state
-                : DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromSeconds(30)
+                : DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < ClaimLifetime
                     ? DeliveryState.InProgress : DeliveryState.Uncertain;
         }
         catch (FileNotFoundException) { return DeliveryState.Pending; }
         catch (DirectoryNotFoundException) { return DeliveryState.Pending; }
     }
 
+    private static readonly TimeSpan ClaimLifetime = TimeSpan.FromSeconds(30);
+
     private bool TryClaim(string channel, string role, Message message, bool recovery = false)
     {
         var path = PathFor(channel, role, message) + (recovery ? ".recovery" : "");
         Directory.CreateDirectory(store.DeliveryDirectory(channel));
+        // A receive that died after claiming a recovery must not hide the message from the next one.
+        if (recovery && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) >= ClaimLifetime) File.Delete(path);
         try
         {
             using var claim = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);

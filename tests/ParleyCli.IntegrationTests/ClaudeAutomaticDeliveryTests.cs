@@ -294,6 +294,23 @@ public sealed class ClaudeAutomaticDeliveryTests
         finally { await StopAsync(channel); }
     }
 
+    [Fact]
+    public async Task Recovery_works_again_after_a_receive_that_died_while_recovering()
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        (await SendAsync(cli, "recoverable body")).ShouldSucceed();
+        using var record = JsonDocument.Parse((await File.ReadAllTextAsync(cli.Transcript("delivery"))).Trim());
+        var deliveries = Directory.CreateDirectory(Path.Combine(cli.Store, "channels", "delivery.deliveries")).FullName;
+        var state = Path.Combine(deliveries, $"{record.RootElement.GetProperty("id").GetString()}.recipient");
+        await File.WriteAllTextAsync(state, "Uncertain");
+        await File.WriteAllTextAsync(state + ".recovery", "");
+        File.SetLastWriteTimeUtc(state + ".recovery", DateTime.UtcNow.AddMinutes(-1));
+        var received = await cli.RunAsync("recv", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--last-seen", "0");
+        received.ShouldSucceed();
+        Assert.Contains("recoverable body", received.Stdout);
+    }
+
     private static async Task WaitForEndpointAsync(CliSandbox cli)
     {
         for (var attempt = 0; attempt < 100; attempt++)
