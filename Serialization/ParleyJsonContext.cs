@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ParleyCli.Commands;
 using ParleyCli.Integrations;
 using ParleyCli.Models;
 
@@ -14,6 +15,7 @@ namespace ParleyCli.Serialization;
 [JsonSerializable(typeof(Participant))]
 [JsonSerializable(typeof(SessionMembership))]
 [JsonSerializable(typeof(SequenceOutput))]
+[JsonSerializable(typeof(CodexSessionStart))]
 [JsonSerializable(typeof(DaemonVersionStatus))]
 [JsonSerializable(typeof(RpcResponse))]
 [JsonSerializable(typeof(RpcResponse<LoadedThreadsResult>))]

@@ -17,9 +17,6 @@ public sealed class CodexWakeTests
         var sent = await SendAuto(cli, "notloaded", "message");
         sent.ShouldSucceed();
         Assert.Empty(server.SubmittedMethods);
-        Assert.Contains("live Codex app-server endpoint", sent.Stderr);
-        Assert.Contains("reviewer is unavailable", sent.Stderr);
-        Assert.Contains("parley recv notloaded --as reviewer", sent.Stderr);
         Assert.Contains("message", File.ReadAllText(cli.Transcript("notloaded")));
     }
 
@@ -42,10 +39,11 @@ public sealed class CodexWakeTests
         Assert.Null(server.LastError);
         await server.WaitForSubmissionsAsync(1);
         Assert.Equal(expectedMethod, server.SubmittedMethods.Single());
-        Assert.Contains("[Parley #", server.SubmittedPayloads.Single());
+        Assert.Contains("wake me", server.SubmittedPayloads.Single());
+        Assert.Contains("author", server.SubmittedPayloads.Single());
+        Assert.Contains("loaded", server.SubmittedPayloads.Single());
         if (activeTurn is not null)
             Assert.Contains($"\"expectedTurnId\":\"{activeTurn}\"", server.SubmittedPayloads.Single());
-        Assert.Contains("woke reviewer", sent.Stderr);
         Assert.Single(server.ReadPayloads);
         Assert.Contains("\"includeTurns\":false", server.ReadPayloads.Single());
     }
@@ -104,7 +102,6 @@ public sealed class CodexWakeTests
         sent.ShouldSucceed();
         await server.WaitForSubmissionsAsync(2);
         Assert.Equal(2, server.SubmittedMethods.Count);
-        Assert.Contains("woke reviewer", sent.Stderr);
     }
 
     [Fact]
@@ -122,14 +119,15 @@ public sealed class CodexWakeTests
         var sent = await SendAuto(cli, "reconciled", "accepted wake");
         sent.ShouldSucceed();
         Assert.Single(server.SubmittedMethods);
-        Assert.Contains("woke reviewer", sent.Stderr);
-        var clientId = CodexWakeClient.CreateClientMessageId("recipient-sid",
-            WakeNotification.Create(1, "reconciled", "reviewer"));
-        Assert.True(CodexWakeClient.RolloutTailContainsClientMessage(rollout, clientId));
+        using var submitted = JsonDocument.Parse(server.SubmittedPayloads.Single());
+        var clientId = submitted.RootElement.GetProperty("params").GetProperty("clientUserMessageId").GetString();
+        Assert.False(string.IsNullOrEmpty(clientId));
+        using var persisted = JsonDocument.Parse(await File.ReadAllTextAsync(rollout));
+        Assert.Equal(clientId, persisted.RootElement.GetProperty("payload").GetProperty("client_id").GetString());
     }
 
     [Fact]
-    public async Task Timed_out_unpersisted_submission_retries_on_a_fresh_connection()
+    public async Task Timed_out_unconfirmed_submission_is_recoverable_without_a_duplicate()
     {
         if (OperatingSystem.IsWindows()) return;
         using var cli = new CliSandbox();
@@ -142,18 +140,12 @@ public sealed class CodexWakeTests
 
         var sent = await SendAuto(cli, "timeout-retry", "retry wake");
         sent.ShouldSucceed();
-        await server.WaitForSubmissionsAsync(2);
-        Assert.Equal(2, server.ConnectionCount);
-        Assert.Equal(2, server.SubmittedMethods.Count);
-        var clientIds = server.SubmittedPayloads.Select(payload =>
-        {
-            using var document = JsonDocument.Parse(payload);
-            return document.RootElement.GetProperty("params")
-                .GetProperty("clientUserMessageId").GetString();
-        }).ToArray();
-        Assert.NotNull(clientIds[0]);
-        Assert.Equal(clientIds[0], clientIds[1]);
-        Assert.Contains("woke reviewer", sent.Stderr);
+        Assert.Single(server.SubmittedMethods);
+        Assert.Matches(@"(?i)(uncertain|unconfirmed|unknown|could not confirm|unable to confirm|cannot confirm)", sent.Stderr);
+        Assert.Contains("retry wake", await File.ReadAllTextAsync(cli.Transcript("timeout-retry")));
+        var recovered = await cli.RunAsync("recv", "timeout-retry", "--as", "reviewer", "--sid", "recipient-sid", "--last-seen", "0");
+        recovered.ShouldSucceed();
+        Assert.Contains("retry wake", recovered.Stdout);
     }
 
     [Fact]
@@ -167,7 +159,6 @@ public sealed class CodexWakeTests
 
         var sent = await SendAuto(cli, "wakefail", "safe message");
         sent.ShouldSucceed();
-        Assert.Contains("message remains delivered", sent.Stderr);
         Assert.Contains("safe message", File.ReadAllText(cli.Transcript("wakefail")));
     }
 
@@ -183,7 +174,6 @@ public sealed class CodexWakeTests
 
         var sent = await SendAuto(cli, "malformed", "durable malformed");
         sent.ShouldSucceed();
-        Assert.Contains("message remains delivered", sent.Stderr);
         Assert.Contains("durable malformed", File.ReadAllText(cli.Transcript("malformed")));
     }
 

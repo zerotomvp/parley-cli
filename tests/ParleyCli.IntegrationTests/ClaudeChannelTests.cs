@@ -9,7 +9,7 @@ namespace ParleyCli.IntegrationTests;
 public sealed class ClaudeChannelTests
 {
     [Fact]
-    public async Task Live_channel_is_detected_per_send_and_receives_wake_notice()
+    public async Task Live_channel_is_detected_per_send_and_receives_messages()
     {
         using var cli = new CliSandbox();
         var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
@@ -44,27 +44,23 @@ public sealed class ClaudeChannelTests
             var sent = await cli.RunAsync("send", "claude-wake", "--as", "sender", "--sid", "sender-sid",
                 "--to", "recipient", "-m", "Please review this.");
             sent.ShouldSucceed();
-            Assert.Contains("woke recipient through Claude Code channel", sent.Stderr);
 
             var notice = await ReadLineAsync(channel.Process.StandardOutput);
             using var notification = JsonDocument.Parse(notice);
             Assert.Equal("notifications/claude/channel",
                 notification.RootElement.GetProperty("method").GetString());
             var content = notification.RootElement.GetProperty("params").GetProperty("content").GetString();
-            Assert.Contains("[Parley #1 pending · claude-wake · recipient]", content);
-            Assert.Contains("parley recv claude-wake --as recipient --last-seen", content);
-            Assert.Contains("One foreground receive only—no --wait, &, or listener", content);
-            Assert.Contains("highest message seq whose body was read; 0 if none", content);
-            Assert.Contains("Do not pass 1 solely from this notice; use the prior checkpoint or 0", content);
-            Assert.Contains("Replay is safe", content);
+            Assert.Contains("Please review this.", content);
+            Assert.Contains("sender", content);
+            Assert.Contains("claude-wake", content);
+            Assert.DoesNotContain("parley recv", content, StringComparison.OrdinalIgnoreCase);
 
             var sentAgain = await cli.RunAsync("send", "claude-wake", "--as", "sender", "--sid", "sender-sid",
                 "--to", "recipient", "-m", "One more request.");
             sentAgain.ShouldSucceed();
-            Assert.Contains("woke recipient through Claude Code channel", sentAgain.Stderr);
             var secondNotice = await ReadLineAsync(channel.Process.StandardOutput);
             using var secondNotification = JsonDocument.Parse(secondNotice);
-            Assert.Contains("[Parley #2 pending", secondNotification.RootElement
+            Assert.Contains("One more request.", secondNotification.RootElement
                 .GetProperty("params").GetProperty("content").GetString());
         }
         finally
@@ -113,8 +109,7 @@ public sealed class ClaudeChannelTests
             var sent = await cli.RunAsync("send", "resilient", "--as", "sender",
                 "--sid", "sender-sid", "--to", "recipient", "-m", "still alive");
             sent.ShouldSucceed();
-            Assert.Contains("woke recipient", sent.Stderr);
-            Assert.Contains("[Parley #1 pending", await ReadLineAsync(channel.Process.StandardOutput));
+            Assert.Contains("still alive", await ReadLineAsync(channel.Process.StandardOutput));
         }
         finally
         {
@@ -184,9 +179,8 @@ public sealed class ClaudeChannelTests
             var after = await cli.RunAsync("send", "clear-one", "--as", "sender", "--sid", "sender-sid",
                 "--to", "recipient", "-m", "after clear");
             after.ShouldSucceed();
-            Assert.Contains("woke recipient", after.Stderr);
             var notice = await ReadLineAsync(channel.Process.StandardOutput);
-            Assert.Contains("[Parley #2 pending", notice);
+            Assert.Contains("after clear", notice);
 
             // The old endpoint remains a grace alias, covering a sender that resolved the roster
             // immediately before rotation while the new SID is already accepting wakes.
@@ -231,9 +225,8 @@ public sealed class ClaudeChannelTests
             var sent = await cli.RunAsync("send", "post-clear-new-channel", "--as", "sender",
                 "--sid", "sender-sid", "--to", "recipient", "-m", "after pre-join clear");
             sent.ShouldSucceed();
-            Assert.Contains("woke recipient", sent.Stderr);
             var notice = await ReadLineAsync(channel.Process.StandardOutput);
-            Assert.Contains("[Parley #1 pending", notice);
+            Assert.Contains("after pre-join clear", notice);
             Assert.Contains("post-clear-new-channel", notice);
 
             var registered = JsonDocument.Parse(await File.ReadAllTextAsync(registration));

@@ -82,7 +82,9 @@ public static class JoinCommand
                 {
                     var subject = HarnessCatalog.Get(wake).EndpointSubject;
                     Stderr.MarkupLine($"[green]✓[/] live {Markup.Escape(wakeClient.TransportName)} endpoint is available for this {subject}");
-                    Stderr.MarkupLine("[grey]Do not maintain a blocking recv listener. Incoming notifications will tell you to receive.[/]");
+                    Stderr.MarkupLine(AutomaticDelivery.Supports(wake)
+                        ? "[grey]Do not maintain a blocking recv listener. Incoming messages arrive through the live integration.[/]"
+                        : "[grey]Do not maintain a blocking recv listener. Incoming notifications will tell you to receive.[/]");
                     Stderr.MarkupLine($"[grey]Recovery: parley recv {Markup.Escape(channel)} --as {Markup.Escape(me.Role)} --last-seen {checkpoint}[/]");
                 }
                 else

@@ -16,6 +16,9 @@ public record Message(
     int Seq, string Ts, string From, string Sid, string Text,
     IReadOnlyList<string>? To = null, bool? Broadcast = null, bool? Closed = null)
 {
+    internal string? Id { get; init; }
+    internal DeliveryTarget[]? DeliveryTargets { get; init; }
+
     /// <summary>
     /// Whether this message is delivered to <paramref name="role"/>: a broadcast reaches everyone,
     /// otherwise the role must be listed in <see cref="To"/>. A message with neither field set (only
@@ -36,4 +39,7 @@ public record Message(
 /// </summary>
 public record MessageWire(
     string Ts, string From, string Sid, string Text,
-    string[]? To = null, bool? Broadcast = null, bool? Closed = null);
+    string[]? To = null, bool? Broadcast = null, bool? Closed = null,
+    string? Id = null, DeliveryTarget[]? DeliveryTargets = null);
+
+public sealed record DeliveryTarget(string Role, string Claim);

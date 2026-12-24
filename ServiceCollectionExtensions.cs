@@ -11,6 +11,7 @@ public static class ServiceCollectionExtensions
     {
         services.AddSingleton(levelSwitch);
         services.AddSingleton<ChannelStore>();
+        services.AddSingleton<AutomaticDelivery>();
         services.AddSingleton<CodexWakeClient>();
         services.AddSingleton<ClaudeWakeClient>();
         services.AddSingleton<PiWakeClient>();
@@ -18,7 +19,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ClaudeEndpointRegistry>();
         services.AddSingleton<ClaudeSessionResolver>();
         services.AddSingleton<WakeClientFactory>();
-        services.AddSingleton<ClaudeChannelServer>();
+        services.AddSingleton(services => new ClaudeChannelServer(
+            services.GetRequiredService<ClaudeEndpointRegistry>(),
+            services.GetRequiredService<ChannelStore>(), services.GetRequiredService<AutomaticDelivery>()));
         services.AddSingleton<PiChannelServer>();
         return services;
     }

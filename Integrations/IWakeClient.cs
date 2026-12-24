@@ -1,6 +1,6 @@
 namespace ParleyCli.Integrations;
 
-public enum WakeStatus { Unavailable, Woken, Failed }
+public enum WakeStatus { Unavailable, Woken, Failed, Rejected }
 
 public readonly record struct WakeResult(WakeStatus Status, string? Error = null);
 

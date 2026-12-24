@@ -26,14 +26,22 @@ public sealed class CodexWakeClient : IWakeClient
     public string TransportName => "Codex app-server";
 
     public Task<WakeResult> ProbeAsync(string threadId, CancellationToken ct) =>
-        ConnectAndInspectAsync(threadId, null, ct);
+        ConnectAndInspectAsync(threadId, null, null, ct);
 
     public Task<WakeResult> WakeAsync(string threadId, string notification, CancellationToken ct) =>
-        ConnectAndInspectAsync(threadId, notification, ct);
+        ConnectAndInspectAsync(threadId, notification, CreateClientMessageId(threadId, notification), ct);
+
+    internal Task DeliverPendingAsync(AutomaticDelivery delivery, string channel, string role,
+        string threadId, CancellationToken ct) => delivery.DrainAsync(channel, role, threadId,
+        (message, token) => ConnectAndInspectAsync(threadId, AutomaticDelivery.Format(channel, message),
+            CreateClientMessageId(threadId, $"{message.Id}:{role}"), token), ct);
 
     private static async Task<WakeResult> ConnectAndInspectAsync(
-        string threadId, string? notification, CancellationToken outerCt)
+        string threadId, string? notification, string? clientMessageId, CancellationToken outerCt)
     {
+        string? rolloutPath = null;
+        var mayHaveSubmitted = false;
+        var noSubmission = notification is null ? WakeStatus.Failed : WakeStatus.Rejected;
         try
         {
             using var discoveryTimeout = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
@@ -41,19 +49,8 @@ public sealed class CodexWakeClient : IWakeClient
             var socketPath = await FindSocketAsync(discoveryTimeout.Token);
             if (socketPath is null) return new(WakeStatus.Unavailable);
 
-            var clientMessageId = notification is null
-                ? null
-                : CreateClientMessageId(threadId, notification);
-            string? rolloutPath = null;
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                if (clientMessageId is not null
-                    && await WaitForClientMessageAsync(rolloutPath, clientMessageId, outerCt))
-                {
-                    Log.Verbose("[trace] Codex wake reconciled from rollout; attempt={Attempt}", attempt + 1);
-                    return new(WakeStatus.Woken);
-                }
-
                 using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
                 attemptTimeout.CancelAfter(TimeSpan.FromSeconds(4));
                 try
@@ -61,40 +58,41 @@ public sealed class CodexWakeClient : IWakeClient
                     await using var connection = await AppServerConnection.ConnectAsync(
                         socketPath, attemptTimeout.Token);
                     var prepared = await PrepareAsync(connection, threadId, attemptTimeout.Token);
-                    if (prepared.Status != WakeStatus.Woken) return prepared;
+                    if (prepared.Status != WakeStatus.Woken)
+                        return notification is not null && prepared.Status == WakeStatus.Failed
+                            ? new(WakeStatus.Rejected, prepared.Error) : prepared;
                     if (notification is null) return prepared;
 
                     var submission = await SubmitAsync(connection, threadId, notification,
-                        clientMessageId!, attemptTimeout.Token, path => rolloutPath = path);
+                        clientMessageId!, attemptTimeout.Token, path => rolloutPath = path,
+                        submitted => mayHaveSubmitted = submitted);
                     return submission;
                 }
                 catch (OperationCanceledException) when (!outerCt.IsCancellationRequested)
                 {
-                    Log.Verbose("[trace] Codex wake attempt timed out; attempt={Attempt} retry={Retry}",
-                        attempt + 1, attempt == 0);
-                    if (attempt == 1)
-                    {
-                        if (clientMessageId is not null
-                            && await WaitForClientMessageAsync(rolloutPath, clientMessageId, outerCt))
-                            return new(WakeStatus.Woken);
-                        return new(WakeStatus.Failed, "Codex app-server wake timed out after 2 attempts.");
-                    }
+                    if (mayHaveSubmitted && clientMessageId is not null)
+                        return await ReconcileSubmissionAsync(rolloutPath, clientMessageId, outerCt);
                 }
             }
 
-            return new(WakeStatus.Failed, "Codex app-server wake timed out after 2 attempts.");
+            return new(noSubmission, "Codex app-server timed out before submission.");
+        }
+        catch (OperationCanceledException) when (!outerCt.IsCancellationRequested)
+        {
+            return new(noSubmission, "Codex app-server discovery timed out.");
         }
         catch (Exception ex) when (ex is IOException
                                    or SocketException
                                    or WebSocketException
                                    or InvalidOperationException
                                    or JsonException
-                                   or System.ComponentModel.Win32Exception
-                                   or OperationCanceledException)
+                                   or System.ComponentModel.Win32Exception)
         {
+            if (mayHaveSubmitted && clientMessageId is not null)
+                return await ReconcileSubmissionAsync(rolloutPath, clientMessageId, outerCt);
             return new(ex is System.ComponentModel.Win32Exception or SocketException
                 ? WakeStatus.Unavailable
-                : WakeStatus.Failed, ex.Message);
+                : noSubmission, ex.Message);
         }
     }
 
@@ -167,7 +165,7 @@ public sealed class CodexWakeClient : IWakeClient
 
     private static async Task<WakeResult> SubmitAsync(
         AppServerConnection connection, string threadId, string notification, string clientMessageId,
-        CancellationToken ct, Action<string?> setRolloutPath)
+        CancellationToken ct, Action<string?> setRolloutPath, Action<bool> setMayHaveSubmitted)
     {
         var nextId = 3;
         for (var attempt = 0; attempt < 2; attempt++)
@@ -180,7 +178,7 @@ public sealed class CodexWakeClient : IWakeClient
                 Params = new ThreadReadParams { ThreadId = threadId, IncludeTurns = false }
             }, ct);
             var read = await connection.ReadResponseAsync<RpcResponse<ThreadReadResult>>(readId, ct);
-            if (HasError(read, out var readError)) return new(WakeStatus.Failed, readError);
+            if (HasError(read, out var readError)) return new(WakeStatus.Rejected, readError);
 
             var thread = read.Result?.Thread;
             setRolloutPath(thread?.Path);
@@ -199,12 +197,13 @@ public sealed class CodexWakeClient : IWakeClient
                     Params = new ThreadReadParams { ThreadId = threadId, IncludeTurns = true }
                 }, ct);
                 var history = await connection.ReadResponseAsync<RpcResponse<ThreadReadResult>>(historyId, ct);
-                if (HasError(history, out var historyError)) return new(WakeStatus.Failed, historyError);
+                if (HasError(history, out var historyError)) return new(WakeStatus.Rejected, historyError);
                 activeTurnId = history.Result?.Thread?.Turns
                     .LastOrDefault(t => t.Status == "inProgress")?.Id;
             }
 
             var submitId = nextId++;
+            setMayHaveSubmitted(true);
             if (activeTurnId is not null)
             {
                 await connection.SendAsync(new RpcRequest<TurnSteerParams>
@@ -236,11 +235,17 @@ public sealed class CodexWakeClient : IWakeClient
             }
             var submitted = await connection.ReadResponseAsync<RpcResponse>(submitId, ct);
             if (!HasError(submitted, out var submitError)) return new(WakeStatus.Woken);
-            if (attempt == 1) return new(WakeStatus.Failed, submitError);
+            setMayHaveSubmitted(false);
+            if (attempt == 1) return new(WakeStatus.Rejected, submitError);
         }
 
-        return new(WakeStatus.Failed, "Codex thread changed state while waking it.");
+        return new(WakeStatus.Rejected, "Codex thread changed state during submission.");
     }
+
+    private static async Task<WakeResult> ReconcileSubmissionAsync(string? rolloutPath, string clientMessageId,
+        CancellationToken ct) => await WaitForClientMessageAsync(rolloutPath, clientMessageId, ct)
+            ? new(WakeStatus.Woken)
+            : new(WakeStatus.Failed, "Codex submission could not be confirmed.");
 
     internal static string CreateClientMessageId(string threadId, string notification)
     {

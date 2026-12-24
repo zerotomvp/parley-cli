@@ -9,8 +9,8 @@ operating guidance live in [`README.md`](README.md).
 Parley's durable channel protocol has no resident coordinator. Ordinary CLI
 invocations are short-lived and coordinate through shared files under
 `~/.parley/channels/`, overridden by `PARLEY_HOME`. The optional Claude and Pi wake
-integrations do run session-scoped helper processes, and Codex wake-up talks to its
-existing app-server daemon; none of these processes owns message delivery state.
+integrations run session-scoped helper processes. Codex delivery talks to its
+existing app-server daemon. Delivery state is stored alongside the transcript.
 
 For a channel `<channel>`:
 
@@ -18,7 +18,8 @@ For a channel `<channel>`:
   containing `ts`, `from`, `sid`, `text`, exactly one of `to` or `broadcast`, and an
   optional `closed` flag. A message's one-based line position is its `seq`; sequence
   is derived on read rather than stored. Embedded newlines in `text` are JSON-escaped,
-  so one physical line remains one record.
+  so one physical line remains one record. New records have an internal `id` and
+  may record the role claims eligible for automatic delivery at append time.
 - `<channel>.roster.jsonl` is the append-only membership log. Claim entries contain `ts`,
   `role`, `sid`, concrete `wake`, and optional `forced`. Removal entries contain
   `kind: "remove"`, the exact target `role` and `sid`, plus `byRole` and `bySid`.
@@ -29,6 +30,11 @@ For a channel `<channel>`:
 - `<channel>.<sid>.cursor` records the highest transcript position emitted by the
   CLI to that session. It is diagnostic delivery state, not proof that an agent
   harness placed the output into model context.
+- `<channel>.deliveries/` records per-message, per-role attempt state. The transcript
+  is the queue. An eligible record without attempt state is pending, and an atomic
+  file creation reserves it before submission or CLI output. A completed attempt
+  records native submission or manual output. A rejected attempt returns to pending.
+  An uncertain attempt remains available for explicit recovery.
 
 Channel names, roles, and session IDs are limited to 100 characters and validated to
 `[A-Za-z0-9_-]`. Dots are excluded because `.` separates fields in cursor filenames;
@@ -171,16 +177,20 @@ The on-disk cursor is the CLI's diagnostic transcript watermark: after a success
 receive it records the end of the transcript snapshot the CLI inspected, which may
 include intervening messages addressed to other roles. `recv --last-seen` records
 what the model asserts is actually in its context. Every receive requires this
-explicit sequence. Parley reads from the lower of the model checkpoint and stored
-cursor, replaying addressed messages when either side is behind. This repairs both a
-harness backgrounding output before it reaches model context and a model reporting a
-checkpoint ahead of an unemitted message.
+explicit sequence. Legacy records and manual participants read from the lower of
+the model checkpoint and stored cursor. For automatic recipients, Parley also
+considers each message's delivery state. A pending message remains readable if a
+later sequence already reached context. An accurate checkpoint suppresses confirmed
+submissions. A lower checkpoint can replay submissions and CLI output that were
+already recorded when the receive began.
 
 `recv --wait` polls until a relevant message arrives. It is unbounded by default;
 `--timeout` returns exit code `2`. `send --wait` durably appends first, then waits for
 a relevant peer message after the newly appended message and advances the sender's
 stored cursor when it prints that reply. Unlike `recv`, it has no model-supplied
-`--last-seen` checkpoint. A timeout must never cause a resend.
+`--last-seen` checkpoint. Automatic submission and the CLI wait paths reserve a
+message before emitting it, so a foreground wait can race delivery without printing
+the same message a second time. A timeout must never cause a resend.
 
 The wait loop deliberately polls and re-reads every 200 ms instead of using
 `FileSystemWatcher`:
@@ -210,27 +220,39 @@ temporary file and atomic rename, then rolls back cursors that had passed the re
 message. Only the sender may retract its last message unless an operator supplies
 `--force`.
 
-After appending, `send` re-reads the transcript and prints its current line count as
-the new sequence. This is exact for sequential sends. With simultaneous writers the
-durable records remain complete and acquire their authoritative sequences from line
-order, but a sender's immediately reported sequence can be displaced by a concurrent
-append that lands between its write and re-read.
+After appending, `send` finds its record by ID and prints its sequence from the
+transcript snapshot. Concurrent appends preserve the association between each body
+and its sequence. A `drop` preserves the internal IDs of surviving records and
+removes the dropped record from the queue.
 
-## Automatic wake protocols
+## Automatic delivery and wake protocols
 
-Automatic wake is a best-effort notification layered on durable transcript delivery.
+Claude Code and Codex receive the full body with its sender role, channel,
+transcript sequence, and optional final-message marker. Automatic delivery belongs
+to the role claim captured at append time. A removal or forced replacement ends
+delivery to the previous claim. A verified Claude SID rotation preserves the claim.
+Earlier messages remain available in the transcript.
+
 For a recipient registered with `wake: claude`:
 
 1. `parley integrations claude`, launched by Claude Code as a one-way MCP stdio server,
-   binds a same-user named pipe derived from `PARLEY_HOME` and the live
-   `CLAUDE_CODE_SESSION_ID`;
+   binds a versioned same-user delivery pipe derived from `PARLEY_HOME` and the live
+   `CLAUDE_CODE_SESSION_ID`. On Unix the socket lives in the shared store when the
+   path fits the socket limit. Longer paths use the process's temporary directory;
 2. `join` probes only that the named-pipe endpoint is accepting connections; this
    does not wait for Claude's MCP initialization handshake;
-3. `send` resolves the destination role's SID and connects directly to that pipe;
-4. the channel emits `notifications/claude/channel` only after Claude's MCP
-   `notifications/initialized` handshake;
-5. a successful pipe acknowledgement means the notification was written to the MCP
-   stream, without advancing the transcript cursor.
+3. `send` resolves the destination role's SID and asks that endpoint to drain the
+   role's eligible messages from the transcript;
+4. after Claude's MCP `notifications/initialized` handshake, the channel drains
+   pending messages for its current memberships in transcript order and emits
+   `notifications/claude/channel` for each message;
+5. a submission record means the notification was written to the MCP stream.
+   A pipe acknowledgement reports the handling of the delivery request. The model
+   checkpoint remains evidence of what the recipient saw.
+
+The channel server negotiates supported legacy MCP revisions up to `2025-11-25`.
+Claude Code uses the legacy handshake for channel notifications even when the
+client offers a newer revision. [Claude Code MCP channel documentation](https://code.claude.com/docs/en/mcp#push-messages-with-channels)
 
 Each pipe connection is isolated. A client that disconnects or faults cannot stop
 the channel subprocess from accepting later probes and wakes.
@@ -300,28 +322,27 @@ For a recipient registered with `wake: codex`:
 6. for an active thread, resolves `expectedTurnId` from a bounded tail of its local
    rollout, falling back to a full `thread/read` only when the tail is unavailable or
    inconclusive; for an idle thread, it needs no turn history;
-7. sends `turn/steer` or `turn/start` with a deterministic `clientUserMessageId`;
+7. sends `turn/steer` or `turn/start` with a `clientUserMessageId` derived from the
+   thread, role, and internal message ID;
 8. after a submission RPC error, re-reads state and retries once, covering a thread
    changing state during submission;
-9. after a canceled or timed-out submission, checks the rollout for the client ID.
-   A persisted message counts as success; otherwise it retries once over a fresh
-   connection using the same ID, then performs one final reconciliation.
+9. after losing contact during submission, checks the rollout for the client ID.
+   A persisted message counts as submitted. When there is no evidence, Parley
+   reports uncertainty and leaves recovery to the recipient.
 
-The wake transport factory constructs only the transport named by the recipient's
-roster entry. `wake: never` performs no notification. The injected text is only a
-notice directing the recipient to run one nonblocking foreground `parley recv`. It
-explicitly prohibits adding `--wait`, appending `&`, or starting a persistent listener
-because those forms can advance a cursor without returning output to model context.
-The notice includes the pending message sequence, correct channel and role, and an
-explicit placeholder instructing the model to supply its own highest actually-read
-sequence (or `0`). It warns that the pending sequence in the notice is not itself a
-model checkpoint. The actual message body remains solely in the durable transcript.
-A missing harness channel or extension, Codex executable,
-stopped daemon, or absent loaded SID falls back to filesystem delivery and emits an actionable
-non-fatal unavailable-endpoint note. A failure after a live Claude connection or
-loaded Codex SID match is reported distinctly. Wake failure cannot remove or duplicate the durable
-message, though a transport-level retry may produce a recognizable duplicate wake
-notice if persistence becomes visible only after the bounded reconciliation window.
+With `parley integrations codex` registered as a `SessionStart` hook, startup and
+resume drain eligible messages for the loaded SID through the same app-server path.
+The hook reads the SID from the native hook input and requires no model tool call.
+
+A stopped recipient or unavailable endpoint leaves the transcript entry pending.
+Submission means the transport accepted the message. An uncertain attempt remains
+in the transcript for recovery using a prior `recv --last-seen` checkpoint or
+`messages show`. Transport acknowledgement and visibility in the model's context
+are separate events.
+
+Pi continues to inject a notice with a sequence, channel, role, and a foreground
+`parley recv` command. The notice itself does not advance the model checkpoint.
+`wake: never` uses the filesystem transcript without notification.
 
 `join` reports harness detection, the concrete persisted wake type, and live endpoint
 availability as separate facts before printing operating guidance. Its probe result is
@@ -330,8 +351,8 @@ receive must remain a foreground blocking listener so its output reaches model c
 
 A successful `recv` that prints messages emits one checkpoint footer. For any
 cataloged harness wake it prints only the checkpoint number; the earlier `join`
-guidance establishes that the session should await wake notices rather than maintain
-a listener. For `wake: never`, the footer also includes the next `recv --wait`
+guidance establishes when to await messages or wake notices. For `wake: never`,
+the footer also includes the next `recv --wait`
 command marked foreground-only. It does not emit a redundant message-count success
 line.
 

@@ -19,7 +19,10 @@ public record RosterEntryWire(
     string? PreviousSid = null,
     string? Kind = null,
     string? ByRole = null,
-    string? BySid = null);
+    string? BySid = null)
+{
+    internal string DeliveryClaim { get; init; } = "";
+}
 
 /// <summary>Resolved roster participant: the role, its current owning sid, and activity.</summary>
 /// <param name="Role">The claimed role.</param>

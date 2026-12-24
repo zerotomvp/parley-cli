@@ -121,7 +121,13 @@ public class ChannelStore
                     owners.Remove(entry.Role);
                 continue;
             }
-            owners[entry.Role] = entry;
+            var claim = owners.GetValueOrDefault(entry.Role);
+            var continuesClaim = claim is not null
+                && (claim.Sid == entry.Sid || claim.Sid == entry.PreviousSid);
+            owners[entry.Role] = entry with
+            {
+                DeliveryClaim = continuesClaim ? claim!.DeliveryClaim : $"{entry.Sid}:{entry.Ts}"
+            };
         }
         return owners;
     }
@@ -356,10 +362,7 @@ public class ChannelStore
         var newValue = GetCursor(channel, newSid);
         if (oldValue <= newValue) return;
         Directory.CreateDirectory(ChannelsDir);
-        var target = CursorPath(channel, newSid);
-        var temp = target + $".{Environment.ProcessId}.tmp";
-        File.WriteAllText(temp, oldValue.ToString());
-        File.Move(temp, target, overwrite: true);
+        SetCursor(channel, newSid, oldValue);
     }
 
     /// <summary>
@@ -426,16 +429,20 @@ public class ChannelStore
                     "The name likely collides with another conversation — use a channel with a fresh random suffix.");
         }
 
+        var targets = Owners(channel).Values
+            .Where(owner => AutomaticDelivery.Supports(owner.Wake)
+                && (broadcast || to!.Contains(owner.Role))
+                && !IsSameSession(channel, sid, owner.Sid))
+            .Select(owner => new DeliveryTarget(owner.Role, owner.DeliveryClaim)).ToArray();
         var wire = new MessageWire(DateTimeOffset.UtcNow.ToString("o"), from, sid, text,
-            hasTo ? to : null, broadcast ? true : null, closed ? true : null);
+            hasTo ? to : null, broadcast ? true : null, closed ? true : null,
+            Guid.NewGuid().ToString("N"), targets.Length > 0 ? targets : null);
         var bytes = Encoding.UTF8.GetBytes(
             JsonSerializer.Serialize(wire, ParleyJsonContext.Default.MessageWire) + "\n");
         AtomicAppend(TranscriptPath(channel), bytes);
 
-        // seq = my line position. Re-reading is exact for the common sequential case; under a
-        // simultaneous append it may be off by one, which is harmless for coordination.
-        var seq = ReadAll(channel).Count;
-        return new Message(seq, wire.Ts, wire.From, wire.Sid, wire.Text, wire.To, wire.Broadcast, wire.Closed);
+        return ReadAll(channel).SingleOrDefault(message => message.Id == wire.Id)
+            ?? throw new IOException("The appended message is no longer in the channel transcript.");
     }
 
     /// <summary>Returns the full transcript in order, assigning each message its 1-based seq (line position).</summary>
@@ -453,7 +460,11 @@ public class ChannelStore
             catch { continue; } // tolerate a torn/partial line rather than crashing a read
             if (wire == null) continue;
             result.Add(new Message(result.Count + 1, wire.Ts, wire.From, wire.Sid, wire.Text,
-                wire.To, wire.Broadcast, wire.Closed));
+                wire.To, wire.Broadcast, wire.Closed)
+            {
+                Id = wire.Id,
+                DeliveryTargets = wire.DeliveryTargets
+            });
         }
         return result;
     }
@@ -461,13 +472,28 @@ public class ChannelStore
     public int GetCursor(string channel, string sid)
     {
         var path = CursorPath(channel, sid);
-        return File.Exists(path) && int.TryParse(File.ReadAllText(path).Trim(), out var v) ? v : 0;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return int.TryParse(reader.ReadToEnd().Trim(), out var value) ? value : 0;
+        }
+        catch (FileNotFoundException) { return 0; }
+        catch (DirectoryNotFoundException) { return 0; }
     }
 
     public void SetCursor(string channel, string sid, int seq)
     {
         Directory.CreateDirectory(ChannelsDir);
-        File.WriteAllText(CursorPath(channel, sid), seq.ToString());
+        var target = CursorPath(channel, sid);
+        var temp = target + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, Math.Max(seq, GetCursor(channel, sid)).ToString());
+            File.Move(temp, target, overwrite: true);
+        }
+        finally { File.Delete(temp); }
     }
 
     /// <summary>
@@ -479,15 +505,19 @@ public class ChannelStore
     /// full transcript snapshot that satisfied the wait (or the last snapshot on timeout, with
     /// <paramref name="satisfied"/> = false). Polls every 200ms.
     /// </summary>
-    public async Task<(bool satisfied, List<Message> snapshot)> WaitForPeer(
-        string channel, string mySid, string myRole, int afterSeq, int timeoutSeconds, CancellationToken ct)
+    public Task<(bool satisfied, List<Message> snapshot)> WaitForPeer(
+        string channel, string mySid, string myRole, int afterSeq, int timeoutSeconds, CancellationToken ct) =>
+        WaitForMessages(channel, timeoutSeconds, all => all.Any(m => !IsSameSession(channel, m.Sid, mySid)
+            && m.Seq > afterSeq && m.IsFor(myRole)), ct);
+
+    internal async Task<(bool satisfied, List<Message> snapshot)> WaitForMessages(
+        string channel, int timeoutSeconds, Func<List<Message>, bool> ready, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         while (true)
         {
             var all = ReadAll(channel);
-            if (all.Any(m => !IsSameSession(channel, m.Sid, mySid)
-                             && m.Seq > afterSeq && m.IsFor(myRole)))
+            if (ready(all))
                 return (true, all);
 
             if (timeoutSeconds > 0 && sw.Elapsed.TotalSeconds >= timeoutSeconds)
@@ -572,7 +602,8 @@ public class ChannelStore
             ? ""
             : string.Join("\n", all.Select(m =>
                   JsonSerializer.Serialize(
-                      new MessageWire(m.Ts, m.From, m.Sid, m.Text, m.To?.ToArray(), m.Broadcast, m.Closed),
+                      new MessageWire(m.Ts, m.From, m.Sid, m.Text, m.To?.ToArray(), m.Broadcast, m.Closed,
+                          m.Id, m.DeliveryTargets),
                       ParleyJsonContext.Default.MessageWire))) + "\n";
         File.WriteAllText(tmp, body);
         File.Move(tmp, path, overwrite: true);
@@ -588,9 +619,13 @@ public class ChannelStore
         SafeDelete(TranscriptPath(channel));
         SafeDelete(TranscriptPath(channel) + ".tmp");
         SafeDelete(RosterPath(channel));
+        var deliveries = DeliveryDirectory(channel);
+        if (Directory.Exists(deliveries)) Directory.Delete(deliveries, recursive: true);
         foreach (var f in Directory.GetFiles(ChannelsDir, $"{channel}.*.cursor"))
             SafeDelete(f);
     }
+
+    internal string DeliveryDirectory(string channel) => Path.Combine(ChannelsDir, $"{channel}.deliveries");
 
     /// <summary>Clamps every cursor for a channel down to <paramref name="max"/> (after a message was removed).</summary>
     private void ClampCursors(string channel, int max)

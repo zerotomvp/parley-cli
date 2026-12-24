@@ -8,7 +8,8 @@ an interactive Claude session.
    executable:
 
    ```bash
-   ./install.sh --force --tool-path /tmp/parley-smoke-bin
+   smoke_bin=$(mktemp -d "${TMPDIR:-/tmp}/parley-smoke-bin.XXXXXX")
+   ./install.sh --force --tool-path "$smoke_bin"
    ```
 
 2. Start a new Claude Code process after installing the checkout; an MCP subprocess
@@ -18,22 +19,26 @@ an interactive Claude session.
    Join a fresh channel as `recipient` with the default detected wake type. Confirm
    that `join` reports `claude` persisted and a live channel endpoint.
 3. In another terminal, use the same `PARLEY_HOME`, join as `sender` with
-   `--wake never`, and send an addressed message. Confirm that Claude receives the
-   wake, runs the exact nonblocking `recv` command, and sees the message.
-4. Run `/clear` in Claude. Send another addressed message from the sender. In the
-   cleared context, run the exact `recv` command from the wake notice. It must succeed
-   without `join --force`; `parley members list <channel>` must show the new Claude UUID as the
-   recipient owner.
+   `--wake never`, and send a multiline message. Confirm that Claude sees its full
+   body, sender role, channel, and sequence through the MCP channel without
+   calling `recv`.
+4. Run `/clear` in Claude and send another addressed message. Confirm that it
+   reaches the cleared context. Run `parley whoami` in Claude to exercise the
+   membership rebind. `parley members list <channel>` must show the new Claude UUID
+   as the recipient owner.
 5. Confirm the trace contains a successful endpoint rebind and membership rotation,
-   then send once more to verify the new endpoint. Repeat around `/compact` and a
-   resumed session; an idempotent `join` after resume refreshes process correlation.
+   then send once more to verify the new endpoint. Repeat around `/compact`.
+   Stop Claude, send two messages, and resume the same session with the MCP channel
+   enabled. Confirm the sender reported pending delivery and Claude receives the
+   two full bodies in order. An idempotent `join` after resume refreshes process
+   correlation.
 6. Start another fresh channel server, run `/clear` before joining any Parley channel,
    then join a newly named channel. Confirm that `join` reports a live endpoint and an
-   addressed send wakes Claude. The trace must show recovery through the process
+   addressed send reaches Claude. The trace must show recovery through the process
    registration even though no old roster membership exists.
 7. As a distinct negative case, start Claude without loading the Parley channel.
    `join` must report a configured wake type but unavailable live endpoint, and a send
-   must remain durable while printing the foreground-listener recovery instruction.
+   must remain durable while reporting pending delivery and the recovery command.
 
 Do not treat the negative endpoint-unavailable case as the `/clear` regression. In
 the `/clear` case the original MCP process and pipe survive; only Claude's session UUID

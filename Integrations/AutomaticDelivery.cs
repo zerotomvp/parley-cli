@@ -1,0 +1,138 @@
+using ParleyCli.Channels;
+using ParleyCli.Models;
+
+namespace ParleyCli.Integrations;
+
+internal enum DeliveryState { Pending, InProgress, Submitted, Received, Uncertain }
+
+internal sealed record ContextRead(List<Message> Messages, List<Message> Claimed);
+
+internal sealed class AutomaticDelivery(ChannelStore store)
+{
+    public static bool Supports(string? wake) => wake is "claude" or "codex";
+
+    public static string Format(string channel, Message message) =>
+        $"[Parley #{message.Seq} · {channel} · from {message.From}]"
+        + (message.Closed == true ? " [closed]" : "") + "\n" + message.Text;
+
+    public static bool IsFor(Message message, RosterEntryWire? membership) =>
+        membership is not null && Guid.TryParseExact(message.Id, "N", out _)
+        && message.DeliveryTargets?.Any(target => target.Role == membership.Role
+            && target.Claim == membership.DeliveryClaim) == true;
+
+    public async Task DrainAsync(string channel, string role, string sid,
+        Func<Message, CancellationToken, Task<WakeResult>> submit, CancellationToken ct)
+    {
+        foreach (var message in store.ReadAll(channel))
+        {
+            ct.ThrowIfCancellationRequested();
+            var membership = store.MembershipOf(channel, role);
+            if (membership?.Sid != sid || !IsFor(message, membership)) continue;
+            if (!TryClaim(channel, role, message)) continue;
+
+            var current = store.ReadAll(channel).Find(entry => entry.Id == message.Id);
+            if (current is null || !IsFor(current, store.MembershipOf(channel, role)))
+            {
+                File.Delete(PathFor(channel, role, message));
+                continue;
+            }
+
+            WakeResult result;
+            try { result = await submit(current, ct); }
+            catch
+            {
+                SetState(channel, role, message, DeliveryState.Uncertain);
+                throw;
+            }
+            if (result.Status == WakeStatus.Woken)
+                SetState(channel, role, message, DeliveryState.Submitted);
+            else if (result.Status is WakeStatus.Unavailable or WakeStatus.Rejected)
+            {
+                File.Delete(PathFor(channel, role, message));
+                break;
+            }
+            else
+            {
+                SetState(channel, role, message, DeliveryState.Uncertain);
+                break;
+            }
+        }
+    }
+
+    public ContextRead ReadForContext(string channel, string role, string sid, IReadOnlyList<Message> snapshot,
+        int after, IReadOnlySet<string>? replay)
+    {
+        store.VerifyMembership(channel, role, sid);
+        var membership = store.MembershipOf(channel, role);
+        var messages = new List<Message>();
+        var claimed = new List<Message>();
+        foreach (var message in snapshot)
+        {
+            if (!message.IsFor(role) || store.IsSameSession(channel, message.Sid, sid)) continue;
+            if (!IsFor(message, membership))
+            {
+                if (message.Seq > after) messages.Add(message);
+                continue;
+            }
+
+            var state = State(channel, role, message);
+            var replayRequested = replay?.Contains(message.Id!) == true;
+            var recovery = state == DeliveryState.Uncertain && replayRequested;
+            if ((state == DeliveryState.Pending || recovery) && TryClaim(channel, role, message, recovery))
+            {
+                messages.Add(message);
+                claimed.Add(message);
+            }
+            else if (replayRequested && state is DeliveryState.Received or DeliveryState.Submitted)
+                messages.Add(message);
+        }
+        return new(messages, claimed);
+    }
+
+    public DeliveryState State(string channel, string role, Message message)
+    {
+        var path = PathFor(channel, role, message);
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            var value = reader.ReadToEnd();
+            return Enum.TryParse<DeliveryState>(value, out var state) ? state
+                : DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromSeconds(30)
+                    ? DeliveryState.InProgress : DeliveryState.Uncertain;
+        }
+        catch (FileNotFoundException) { return DeliveryState.Pending; }
+        catch (DirectoryNotFoundException) { return DeliveryState.Pending; }
+    }
+
+    private bool TryClaim(string channel, string role, Message message, bool recovery = false)
+    {
+        var path = PathFor(channel, role, message) + (recovery ? ".recovery" : "");
+        Directory.CreateDirectory(store.DeliveryDirectory(channel));
+        try
+        {
+            using var claim = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
+            return true;
+        }
+        catch (IOException) when (File.Exists(path)) { return false; }
+    }
+
+    public void MarkReceived(string channel, string role, Message message) =>
+        SetState(channel, role, message, DeliveryState.Received);
+
+    private string PathFor(string channel, string role, Message message) =>
+        Path.Combine(store.DeliveryDirectory(channel), $"{message.Id}.{role}");
+
+    private void SetState(string channel, string role, Message message, DeliveryState state)
+    {
+        var path = PathFor(channel, role, message);
+        var temp = path + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, state.ToString());
+            File.Move(temp, path, overwrite: true);
+        }
+        finally { File.Delete(temp); }
+    }
+}

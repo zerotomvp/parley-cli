@@ -17,12 +17,15 @@ internal sealed class FakeCodexServer : IAsyncDisposable
     private readonly string? _threadPath;
     private readonly bool _persistTimedOutSubmission;
     private readonly string? _malformedAtMethod;
+    private readonly string? _holdAndRejectBody;
+    private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _failSubmissions;
     private int _timeoutSubmissions;
 
     public FakeCodexServer(string[] loadedThreads, string? activeTurnId = null, string? threadPath = null,
         int failSubmissions = 0, string? malformedAtMethod = null, int timeoutSubmissions = 0,
-        bool persistTimedOutSubmission = false)
+        bool persistTimedOutSubmission = false, string? holdAndRejectBody = null)
     {
         SocketPath = Path.Combine(Path.GetTempPath(), $"p-{Guid.NewGuid():N}.sock");
         _loadedThreads = loadedThreads;
@@ -32,6 +35,7 @@ internal sealed class FakeCodexServer : IAsyncDisposable
         _failSubmissions = failSubmissions;
         _timeoutSubmissions = timeoutSubmissions;
         _persistTimedOutSubmission = persistTimedOutSubmission;
+        _holdAndRejectBody = holdAndRejectBody;
         _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         _listener.Bind(new UnixDomainSocketEndPoint(SocketPath));
         _listener.Listen(4);
@@ -44,6 +48,9 @@ internal sealed class FakeCodexServer : IAsyncDisposable
     public List<string> ReadPayloads { get; } = [];
     public int ConnectionCount;
     public Exception? LastError;
+
+    public Task WaitForHeldSubmissionAsync() => _held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    public void ReleaseHeldSubmission() => _release.TrySetResult();
 
     public async Task WaitForSubmissionsAsync(int count)
     {
@@ -115,7 +122,7 @@ internal sealed class FakeCodexServer : IAsyncDisposable
                     "initialize" => new { id, result = new { } },
                     "thread/loaded/list" => new { id, result = new { data = _loadedThreads } },
                     "thread/read" => ThreadReadResponse(id, payload),
-                    "turn/start" or "turn/steer" => SubmissionResponse(id, method, payload),
+                    "turn/start" or "turn/steer" => await SubmissionResponseAsync(id, method, payload),
                     _ => new { id, error = new { code = -32601, message = "unknown method" } }
                 };
                 if (responseBody is null) continue;
@@ -153,12 +160,18 @@ internal sealed class FakeCodexServer : IAsyncDisposable
         };
     }
 
-    private object? SubmissionResponse(int id, string method, string payload)
+    private async Task<object?> SubmissionResponseAsync(int id, string method, string payload)
     {
         lock (SubmittedMethods)
         {
             SubmittedMethods.Add(method);
             SubmittedPayloads.Add(payload);
+        }
+        if (_holdAndRejectBody is not null && payload.Contains(_holdAndRejectBody, StringComparison.Ordinal))
+        {
+            _held.TrySetResult();
+            await _release.Task.WaitAsync(_stop.Token);
+            return new { id, error = new { code = -32602, message = "submission rejected" } };
         }
         if (Interlocked.Decrement(ref _timeoutSubmissions) >= 0)
         {

@@ -1,0 +1,268 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace ParleyCli.IntegrationTests;
+
+public sealed class ClaudeAutomaticDeliveryTests
+{
+    [Fact]
+    public async Task Newer_mcp_client_negotiates_supported_legacy_revision_and_receives_pending_message()
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        (await SendAsync(cli, "pending after negotiation\nsecond line")).ShouldSucceed();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await channel.Process.StandardInput.WriteLineAsync(
+                """{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2026-07-28"}}""");
+            await channel.Process.StandardInput.FlushAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var line = await channel.Process.StandardOutput.ReadLineAsync(timeout.Token);
+            Assert.NotNull(line);
+            using var response = JsonDocument.Parse(line);
+            var result = response.RootElement.GetProperty("result");
+            Assert.Equal("2025-11-25", result.GetProperty("protocolVersion").GetString());
+            Assert.True(result.GetProperty("capabilities").GetProperty("experimental")
+                .TryGetProperty("claude/channel", out _));
+            await channel.Process.StandardInput.WriteLineAsync(
+                """{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}""");
+            await channel.Process.StandardInput.FlushAsync();
+            Assert.Contains("pending after negotiation\nsecond line", await ReadNotificationAsync(channel.Process));
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Delivery_connects_when_sender_and_helper_use_different_temp_directories()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var cli = new CliSandbox();
+        var helperTemp = Path.Combine(cli.Store, "helper-temp");
+        var senderTemp = Path.Combine(cli.Store, "sender-temp");
+        Directory.CreateDirectory(helperTemp);
+        Directory.CreateDirectory(senderTemp);
+        var channel = cli.StartInteractiveWithEnvironment(new Dictionary<string, string> { ["TMPDIR"] = helperTemp },
+            "integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await JoinAsync(cli);
+            await InitializeAsync(channel.Process);
+            var sent = await cli.RunWithEnvironmentAsync(new Dictionary<string, string> { ["TMPDIR"] = senderTemp },
+                "send", "delivery", "--as", "sender", "--sid", "sender-sid", "--to", "recipient", "-m", "different temp directories");
+            sent.ShouldSucceed();
+            Assert.Contains("different temp directories", await ReadNotificationAsync(channel.Process));
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Waiting_receive_and_automatic_delivery_do_not_both_emit_the_same_message()
+    {
+        using var cli = new CliSandbox();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await JoinAsync(cli);
+            await InitializeAsync(channel.Process);
+            var receiver = cli.Start("recv", "delivery", "--as", "recipient", "--sid", "recipient-sid",
+                "--last-seen", "0", "--wait", "--timeout", "3");
+            await Task.Delay(300);
+            Assert.False(receiver.Process.HasExited, "The foreground receive must be waiting before the send.");
+            (await SendAsync(cli, "race message")).ShouldSucceed();
+            var received = await receiver.Completion;
+            Assert.True(received.ExitCode is 0 or 2, $"Unexpected receive result: {received.ExitCode}; {received.Stderr}");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            string? line = null;
+            try { line = await channel.Process.StandardOutput.ReadLineAsync(timeout.Token); }
+            catch (OperationCanceledException) { }
+            var cliReceived = received.Stdout.Contains("race message");
+            var mcpReceived = line is not null && line.Contains("race message");
+            Assert.True(cliReceived ^ mcpReceived,
+                $"Expected exactly one delivery path. recv stdout: {received.Stdout}; MCP frame: {line}");
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Live_submission_contains_the_durable_complete_message_and_metadata()
+    {
+        using var cli = new CliSandbox();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await JoinAsync(cli);
+            await InitializeAsync(channel.Process);
+            const string body = "first line\nsecond line";
+            var sent = await cli.RunAsync("send", "delivery", "--as", "sender", "--sid", "sender-sid",
+                "--to", "recipient", "--close", "--json", "-m", body);
+            sent.ShouldSucceed();
+            Assert.Equal(1, JsonDocument.Parse(sent.Stdout).RootElement.GetProperty("seq").GetInt32());
+            Assert.Contains(body.Replace("\n", "\\n"), await File.ReadAllTextAsync(cli.Transcript("delivery")));
+
+            var content = await ReadNotificationAsync(channel.Process);
+            Assert.Contains(body, content);
+            Assert.Contains("sender", content);
+            Assert.Contains("delivery", content);
+            Assert.Matches(@"(?i)(#1|\bseq(?:uence)?\D+1\b)", content);
+            Assert.Contains("closed", content, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("parley recv", content, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Pending_messages_are_submitted_in_order_when_same_session_initializes()
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        (await SendAsync(cli, "pending one")).ShouldSucceed();
+        (await SendAsync(cli, "pending two")).ShouldSucceed();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await InitializeAsync(channel.Process);
+            var first = await ReadNotificationAsync(channel.Process);
+            var second = await ReadNotificationAsync(channel.Process);
+            Assert.Contains("pending one", first);
+            Assert.Contains("pending two", second);
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Manual_receive_before_resume_prevents_automatic_resubmission()
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        (await SendAsync(cli, "read manually")).ShouldSucceed();
+        var received = await cli.RunAsync("recv", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--last-seen", "0");
+        received.ShouldSucceed();
+        Assert.Contains("read manually", received.Stdout);
+        (await SendAsync(cli, "still pending")).ShouldSucceed();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await InitializeAsync(channel.Process);
+            var content = await ReadNotificationAsync(channel.Process);
+            Assert.Contains("still pending", content);
+            Assert.DoesNotContain("read manually", content);
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Accurate_checkpoint_suppresses_automatic_delivery_but_stale_checkpoint_replays_it()
+    {
+        using var cli = new CliSandbox();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await JoinAsync(cli);
+            await InitializeAsync(channel.Process);
+            (await SendAsync(cli, "checkpoint body")).ShouldSucceed();
+            var content = await ReadNotificationAsync(channel.Process);
+            Assert.Contains("checkpoint body", content);
+
+            // The caller supplies 1 only after the recipient has actually seen message 1.
+            var current = await cli.RunAsync("recv", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--last-seen", "1");
+            current.ShouldSucceed();
+            Assert.DoesNotContain("checkpoint body", current.Stdout);
+            var stale = await cli.RunAsync("recv", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--last-seen", "0");
+            stale.ShouldSucceed();
+            Assert.Contains("checkpoint body", stale.Stdout);
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Dropped_pending_message_is_not_submitted_on_resume()
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        (await SendAsync(cli, "retracted message")).ShouldSucceed();
+        (await cli.RunAsync("drop", "delivery", "--as", "sender", "--sid", "sender-sid", "--yes")).ShouldSucceed();
+        (await SendAsync(cli, "eligible message")).ShouldSucceed();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await InitializeAsync(channel.Process);
+            var content = await ReadNotificationAsync(channel.Process);
+            Assert.Contains("eligible message", content);
+            Assert.DoesNotContain("retracted message", content);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await channel.Process.StandardOutput.ReadLineAsync(timeout.Token));
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Former_owner_does_not_receive_pending_messages(bool forceReplacement)
+    {
+        using var cli = new CliSandbox();
+        await JoinAsync(cli);
+        (await SendAsync(cli, "old owner pending")).ShouldSucceed();
+        if (forceReplacement)
+            (await cli.RunAsync("join", "delivery", "--as", "recipient", "--sid", "replacement-sid", "--wake", "claude", "--force")).ShouldSucceed();
+        else
+            (await cli.RunAsync("leave", "delivery", "--as", "recipient", "--sid", "recipient-sid")).ShouldSucceed();
+
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await InitializeAsync(channel.Process);
+            (await cli.RunAsync("join", "control", "--as", "sender", "--sid", "sender-sid", "--wake", "never")).ShouldSucceed();
+            (await cli.RunAsync("join", "control", "--as", "recipient", "--sid", "recipient-sid", "--wake", "claude")).ShouldSucceed();
+            (await cli.RunAsync("send", "control", "--as", "sender", "--sid", "sender-sid", "--to", "recipient", "-m", "control message")).ShouldSucceed();
+            var content = await ReadNotificationAsync(channel.Process);
+            Assert.Contains("control message", content);
+            Assert.DoesNotContain("old owner pending", content);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await channel.Process.StandardOutput.ReadLineAsync(timeout.Token));
+        }
+        finally { await StopAsync(channel); }
+    }
+
+    private static async Task JoinAsync(CliSandbox cli)
+    {
+        (await cli.RunAsync("join", "delivery", "--as", "sender", "--sid", "sender-sid", "--wake", "never")).ShouldSucceed();
+        (await cli.RunAsync("join", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--wake", "claude")).ShouldSucceed();
+    }
+
+    private static Task<CliResult> SendAsync(CliSandbox cli, string body) =>
+        cli.RunAsync("send", "delivery", "--as", "sender", "--sid", "sender-sid", "--to", "recipient", "-m", body);
+
+    private static async Task InitializeAsync(Process process)
+    {
+        await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18"}}""");
+        await process.StandardInput.FlushAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var response = await process.StandardOutput.ReadLineAsync(timeout.Token);
+        Assert.NotNull(response);
+        Assert.Equal(1, JsonDocument.Parse(response).RootElement.GetProperty("id").GetInt32());
+        await process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}""");
+        await process.StandardInput.FlushAsync();
+    }
+
+    private static async Task<string> ReadNotificationAsync(Process process)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        string? line;
+        try { line = await process.StandardOutput.ReadLineAsync(timeout.Token); }
+        catch (OperationCanceledException) { throw new Xunit.Sdk.XunitException("No Claude MCP delivery arrived within 3 seconds."); }
+        Assert.NotNull(line);
+        using var json = JsonDocument.Parse(line);
+        Assert.Equal("notifications/claude/channel", json.RootElement.GetProperty("method").GetString());
+        return json.RootElement.GetProperty("params").GetProperty("content").GetString()!;
+    }
+
+    private static async Task StopAsync(RunningCli channel)
+    {
+        channel.Process.StandardInput.Close();
+        await channel.Completion;
+    }
+}

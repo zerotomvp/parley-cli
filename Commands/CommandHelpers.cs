@@ -148,6 +148,77 @@ public static class CommandHelpers
             Stderr.MarkupLine("[yellow]The other side marked the exchange closed[/] — no reply expected; do not wait for more.");
     }
 
+    internal static async Task NotifyRecipientsAsync(string channel, Message message, CancellationToken ct)
+    {
+        var store = Cli.Services.GetRequiredService<ChannelStore>();
+        var wakeClients = Cli.Services.GetRequiredService<WakeClientFactory>();
+        var delivery = Cli.Services.GetRequiredService<AutomaticDelivery>();
+        var roles = message.Broadcast == true
+            ? store.Participants(channel).Select(participant => participant.Role)
+            : message.To ?? [];
+        var automaticRoles = message.DeliveryTargets?.Select(target => target.Role).ToHashSet(StringComparer.Ordinal) ?? [];
+        foreach (var role in roles.Concat(automaticRoles).Distinct(StringComparer.Ordinal))
+        {
+            var membership = store.MembershipOf(channel, role);
+            var recipient = Markup.Escape(role);
+            var automatic = AutomaticDelivery.IsFor(message, membership);
+            if (automaticRoles.Contains(role) && !automatic)
+            {
+                Stderr.MarkupLine($"[yellow]Note:[/] automatic delivery to [blue]{recipient}[/] ended when its membership changed. The message remains in the transcript.");
+                continue;
+            }
+            if (membership is null || store.IsSameSession(channel, message.Sid, membership.Sid)) continue;
+            var client = wakeClients.Create(membership.Wake ?? "never");
+            if (client is null) continue;
+
+            var transport = Markup.Escape(client.TransportName);
+            var recovery = $"parley recv {channel} --as {role} --last-seen <seq>";
+            if (automatic)
+            {
+                DeliveryState state;
+                try
+                {
+                    if (client is ClaudeWakeClient claude)
+                        await claude.DeliverAsync(membership.Sid, channel, role, ct);
+                    else if (client is CodexWakeClient codex)
+                        await codex.DeliverPendingAsync(delivery, channel, role, membership.Sid, ct);
+                    state = delivery.State(channel, role, message);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Verbose(ex, "Could not inspect Parley delivery state for {Channel}/{Role}", channel, role);
+                    state = DeliveryState.Uncertain;
+                }
+
+                switch (state)
+                {
+                    case DeliveryState.Submitted:
+                        Stderr.MarkupLine($"[green]✓[/] submitted to [blue]{recipient}[/] through {transport}");
+                        break;
+                    case DeliveryState.Received:
+                        Stderr.MarkupLine($"[green]✓[/] [blue]{recipient}[/] received the message through the CLI");
+                        break;
+                    case DeliveryState.Pending:
+                        Stderr.MarkupLine($"[yellow]Note:[/] automatic delivery to [blue]{recipient}[/] is pending. Recover with [blue]{recovery}[/]");
+                        break;
+                    default:
+                        Stderr.MarkupLine($"[yellow]Note:[/] could not confirm submission to [blue]{recipient}[/]. Recover with [blue]{recovery}[/]");
+                        break;
+                }
+                continue;
+            }
+
+            if (AutomaticDelivery.Supports(membership.Wake)) continue;
+            var result = await client.WakeAsync(membership.Sid, WakeNotification.Create(message.Seq, channel, role), ct);
+            if (result.Status == WakeStatus.Woken)
+                Stderr.MarkupLine($"[green]✓[/] woke [blue]{recipient}[/] through {transport}");
+            else if (result.Status == WakeStatus.Unavailable)
+                Stderr.MarkupLine($"[yellow]Note:[/] message remains delivered, but the live {transport} endpoint for [blue]{recipient}[/] is unavailable. Ask it to run: [blue]{recovery}[/]");
+            else
+                Stderr.MarkupLine($"[yellow]Note:[/] message remains delivered, but waking [blue]{recipient}[/] failed: {Markup.Escape(result.Error ?? "unknown error")}");
+        }
+    }
+
     /// <summary>Short, display-friendly form of a (possibly long UUID/thread) session id.</summary>
     public static string ShortSid(string sid) => sid.Length <= 12 ? sid : sid[..12] + "…";
 

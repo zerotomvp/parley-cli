@@ -10,25 +10,38 @@ using ParleyCli.Channels;
 namespace ParleyCli.Integrations;
 
 /// <summary>A minimal one-way Claude Code MCP channel server over stdio.</summary>
-public sealed class ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry)
+public sealed class ClaudeChannelServer
 {
+    private const string LatestSupportedProtocol = "2025-11-25";
     private const string Instructions =
-        "Parley events are wake notices for durable agent-to-agent messages. " +
-        "Run the exact nonblocking parley recv command in each notice without adding --wait or " +
-        "moving it into the background; the notice itself is not message delivery.";
+        "Parley channel events carry messages from other sessions. Each message starts with its " +
+        "channel, sender role, and sequence. A [closed] marker means no reply is expected.";
+
+    private readonly ClaudeEndpointRegistry endpointRegistry;
+    private readonly ChannelStore store;
+    private readonly AutomaticDelivery delivery;
 
     private readonly SemaphoreSlim _stdout = new(1, 1);
+    private readonly SemaphoreSlim _submission = new(1, 1);
     private readonly TaskCompletionSource _initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentDictionary<string, Task> _pipeAliases = new(StringComparer.Ordinal);
+
+    internal ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry, ChannelStore store,
+        AutomaticDelivery delivery)
+    {
+        this.endpointRegistry = endpointRegistry;
+        this.store = store;
+        this.delivery = delivery;
+    }
 
     public async Task RunAsync(string sid, CancellationToken ct)
     {
         var pipeName = ClaudeWakeClient.PipeName(sid);
         Log.Verbose("[trace] Claude channel server starting; sid={Sid} pipe={Pipe}", sid, pipeName);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var pipe = RunPipeAsync(sid, stop.Token);
+        var pipe = RunPipesAsync(sid, stop.Token);
         var registration = endpointRegistry.RegisterAsync(sid, stop.Token);
-        var mcp = RunMcpAsync(stop.Token);
+        var mcp = RunMcpAsync(sid, stop.Token);
         var completed = await Task.WhenAny(mcp, pipe);
         Log.Verbose("[trace] Claude channel server component completed; component={Component} status={Status}",
             ReferenceEquals(completed, mcp) ? "mcp" : "pipe", completed.Status);
@@ -55,7 +68,7 @@ public sealed class ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry)
         }
     }
 
-    private async Task RunMcpAsync(CancellationToken ct)
+    private async Task RunMcpAsync(string sid, CancellationToken ct)
     {
         while (await Console.In.ReadLineAsync(ct) is { } line)
         {
@@ -77,7 +90,10 @@ public sealed class ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry)
             switch (request.Method)
             {
                 case "initialize":
-                    var version = request.Params?.ProtocolVersion ?? "2025-06-18";
+                    // Claude Code enables channel notifications on the legacy MCP handshake.
+                    var requested = request.Params?.ProtocolVersion;
+                    var version = requested is "2024-11-05" or "2025-03-26" or "2025-06-18"
+                        ? requested : LatestSupportedProtocol;
                     await WriteAsync(new ClaudeMcpResponse<ClaudeInitializeResult>(
                         "2.0", request.Id,
                         new ClaudeInitializeResult(
@@ -88,8 +104,8 @@ public sealed class ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry)
                             Instructions)), ct);
                     break;
                 case "notifications/initialized":
-                    _initialized.TrySetResult();
-                    Log.Verbose("[trace] Claude MCP initialized notification received");
+                    if (_initialized.TrySetResult())
+                        await SubmitPendingAsync(sid, null, null, ct);
                     break;
                 case "ping":
                     await WriteAsync(new ClaudeMcpResponse<ClaudeEmptyResult>("2.0", request.Id, new()), ct);
@@ -107,9 +123,17 @@ public sealed class ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry)
         }
     }
 
-    private async Task RunPipeAsync(string sid, CancellationToken ct)
+    private Task RunPipesAsync(string sid, CancellationToken ct)
     {
-        var pipeName = ClaudeWakeClient.PipeName(sid);
+        var deliveryPipe = WakePipe.Name(ClaudeWakeClient.DeliveryPipeHarness, sid, shared: true);
+        if (Path.IsPathRooted(deliveryPipe)) Directory.CreateDirectory(Path.GetDirectoryName(deliveryPipe)!);
+        return Task.WhenAll(
+            RunPipeAsync(sid, ClaudeWakeClient.PipeName(sid), false, ct),
+            RunPipeAsync(sid, deliveryPipe, true, ct));
+    }
+
+    private async Task RunPipeAsync(string sid, string pipeName, bool automatic, CancellationToken ct)
+    {
         var instance = 0L;
         while (!ct.IsCancellationRequested)
         {
@@ -145,8 +169,17 @@ public sealed class ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry)
                     await _initialized.Task.WaitAsync(ct);
                     Log.Verbose("[trace] Claude pipe server instance {Instance} initialization gate passed after {ElapsedMs}ms", current, initializedWait.ElapsedMilliseconds);
                     Log.Verbose("[trace] Claude pipe server instance {Instance} emitting channel notification", current);
-                    await WriteAsync(new ClaudeChannelNotification(
-                        "2.0", "notifications/claude/channel", new ClaudeChannelParams(notification)), ct);
+                    if (automatic)
+                    {
+                        var address = notification.Split(' ');
+                        if (address.Length != 2)
+                        {
+                            await writer.WriteLineAsync("invalid delivery address");
+                            continue;
+                        }
+                        await SubmitPendingAsync(sid, address[0], address[1], ct);
+                    }
+                    else await NotifyAsync(notification, ct);
                     Log.Verbose("[trace] Claude pipe server instance {Instance} emitted channel notification", current);
                 }
                 await writer.WriteLineAsync("ok");
@@ -155,6 +188,11 @@ public sealed class ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry)
             catch (IOException ex) when (!ct.IsCancellationRequested)
             {
                 Log.Verbose(ex, "[trace] Claude pipe server instance {Instance} ended with I/O failure", current);
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                Log.Verbose(ex, "[trace] Claude pipe path is unavailable; pipe={Pipe}", pipeName);
+                return;
             }
             catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
             {
@@ -181,8 +219,30 @@ public sealed class ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry)
         // Signal only once the loop has begun. A connecting client can safely race creation: the
         // named-pipe client waits until the first server instance is listening.
         ready.TrySetResult();
-        await RunPipeAsync(sid, ct);
+        await RunPipesAsync(sid, ct);
     }
+
+    private async Task SubmitPendingAsync(string sid, string? channel, string? role, CancellationToken ct)
+    {
+        await _submission.WaitAsync(ct);
+        try
+        {
+            foreach (var membership in store.ActiveMembershipsOf(sid))
+            {
+                if (membership.Wake != "claude" || (channel is not null && membership.Channel != channel)
+                    || (role is not null && membership.Role != role)) continue;
+                await delivery.DrainAsync(membership.Channel, membership.Role, sid, async (message, token) =>
+                {
+                    await NotifyAsync(AutomaticDelivery.Format(membership.Channel, message), token);
+                    return new(WakeStatus.Woken);
+                }, ct);
+            }
+        }
+        finally { _submission.Release(); }
+    }
+
+    private Task NotifyAsync(string content, CancellationToken ct) => WriteAsync(new ClaudeChannelNotification(
+        "2.0", "notifications/claude/channel", new ClaudeChannelParams(content)), ct);
 
     private async Task WriteAsync<T>(T value, CancellationToken ct)
     {
@@ -191,7 +251,7 @@ public sealed class ClaudeChannelServer(ClaudeEndpointRegistry endpointRegistry)
         await _stdout.WaitAsync(ct);
         try
         {
-            await Console.Out.WriteLineAsync(json);
+            await Console.Out.WriteLineAsync(json.AsMemory(), ct);
             await Console.Out.FlushAsync(ct);
             Log.Verbose("[trace] Claude MCP write completed; frameType={FrameType}", typeof(T).Name);
         }

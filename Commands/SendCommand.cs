@@ -68,7 +68,6 @@ public static class SendCommand
         {
             ApplyLogLevel(pr);
             var store = Cli.Services.GetRequiredService<ChannelStore>();
-            var wakeClients = Cli.Services.GetRequiredService<WakeClientFactory>();
             var claudeSessions = Cli.Services.GetRequiredService<ClaudeSessionResolver>();
 
             var channel = ChannelStore.Validate("channel", pr.GetValue(channelArg)!);
@@ -158,28 +157,7 @@ public static class SendCommand
             var dest = broadcast ? "all" : string.Join(",", toRoles);
             Stderr.MarkupLine($"[green]✓[/] sent [blue]#{sent.Seq}[/] to [blue]{Markup.Escape(channel)}[/] as [blue]{Markup.Escape(me.Role)}[/] → [blue]{Markup.Escape(dest)}[/]{(close ? " [yellow](closed)[/]" : "")}");
 
-            {
-                var recipientRoles = broadcast
-                    ? store.Participants(channel).Select(p => p.Role).Where(r => r != me.Role)
-                    : toRoles.AsEnumerable();
-                foreach (var recipientRole in recipientRoles.Distinct(StringComparer.Ordinal))
-                {
-                    var membership = store.MembershipOf(channel, recipientRole);
-                    if (membership is null) continue;
-
-                    var notification = WakeNotification.Create(sent.Seq, channel, recipientRole);
-                    var wakeClient = wakeClients.Create(membership.Wake ?? "never");
-                    if (wakeClient is null) continue;
-
-                    var result = await wakeClient.WakeAsync(membership.Sid, notification, ct);
-                    if (result.Status == WakeStatus.Woken)
-                        Stderr.MarkupLine($"[green]✓[/] woke [blue]{Markup.Escape(recipientRole)}[/] through {Markup.Escape(wakeClient.TransportName)}");
-                    else if (result.Status == WakeStatus.Unavailable)
-                        Stderr.MarkupLine($"[yellow]Note:[/] message remains delivered, but the live {Markup.Escape(wakeClient.TransportName)} endpoint for [blue]{Markup.Escape(recipientRole)}[/] is unavailable. Ask it to run: [blue]parley recv {Markup.Escape(channel)} --as {Markup.Escape(recipientRole)} --last-seen <seq>[/]");
-                    else if (result.Status == WakeStatus.Failed)
-                        Stderr.MarkupLine($"[yellow]Note:[/] message remains delivered, but waking [blue]{Markup.Escape(recipientRole)}[/] failed: {Markup.Escape(result.Error ?? "unknown error")}");
-                }
-            }
+            await NotifyRecipientsAsync(channel, sent, ct);
 
             if (close && wait)
                 Stderr.MarkupLine("[grey]Note: --close means no reply is expected; --wait would block with nothing to receive.[/]");
@@ -199,11 +177,12 @@ public static class SendCommand
             }
 
             var cursor = store.GetCursor(channel, me.Sid);
-            var unread = snapshot.Where(m => m.Seq > cursor
-                && !store.IsSameSession(channel, m.Sid, me.Sid) && m.IsFor(me.Role)).ToList();
-            PrintMessages(unread, json);
+            var delivery = Cli.Services.GetRequiredService<AutomaticDelivery>();
+            var read = delivery.ReadForContext(channel, me.Role, me.Sid, snapshot, cursor, replay: null);
+            PrintMessages(read.Messages, json);
+            foreach (var message in read.Claimed) delivery.MarkReceived(channel, me.Role, message);
             store.SetCursor(channel, me.Sid, snapshot[^1].Seq);
-            NoteIfClosed(unread);
+            NoteIfClosed(read.Messages);
             return 0;
         }));
 

@@ -45,6 +45,7 @@ public static class RecvCommand
         {
             ApplyLogLevel(pr);
             var store = Cli.Services.GetRequiredService<ChannelStore>();
+            var delivery = Cli.Services.GetRequiredService<AutomaticDelivery>();
             var claudeSessions = Cli.Services.GetRequiredService<ClaudeSessionResolver>();
 
             var channel = ChannelStore.Validate("channel", pr.GetValue(channelArg)!);
@@ -72,24 +73,40 @@ public static class RecvCommand
             }
 
             var emittedThrough = store.GetCursor(channel, me.Sid);
+            var membership = store.MembershipOf(channel, me.Role);
+            var replay = new HashSet<string>(StringComparer.Ordinal);
+            var submittedThrough = 0;
+            foreach (var message in snapshot.Where(message => AutomaticDelivery.IsFor(message, membership)))
+            {
+                var state = delivery.State(channel, me.Role, message);
+                if (state is DeliveryState.Submitted or DeliveryState.Received)
+                    submittedThrough = message.Seq;
+                if (message.Seq > lastSeen && state is DeliveryState.Submitted or DeliveryState.Received or DeliveryState.Uncertain)
+                    replay.Add(message.Id!);
+            }
             if (lastSeen < emittedThrough)
                 Stderr.MarkupLine($"[yellow]Note:[/] replaying from model checkpoint [blue]{lastSeen}[/]; this CLI previously emitted through [blue]{emittedThrough}[/].");
-            else if (lastSeen > emittedThrough)
+            else if (lastSeen > Math.Max(emittedThrough, submittedThrough))
                 Stderr.MarkupLine($"[yellow]Note:[/] model checkpoint [blue]{lastSeen}[/] is ahead of this CLI's delivery checkpoint [blue]{emittedThrough}[/]; replaying from [blue]{emittedThrough}[/] to avoid skipping a message.");
 
             // Either checkpoint can lag reality: CLI output may have been backgrounded before it
             // reached model context, while a model may mistake a numbered wake notice for the
             // message itself. The lower checkpoint gives at-least-once delivery in both cases.
             var receiveAfter = Math.Min(lastSeen, emittedThrough);
-            var unread = snapshot.Where(m => m.Seq > receiveAfter
-                && !store.IsSameSession(channel, m.Sid, me.Sid) && m.IsFor(me.Role)).ToList();
+            var read = delivery.ReadForContext(channel, me.Role, me.Sid, snapshot, receiveAfter, replay);
 
-            if (unread.Count == 0 && wait)
+            if (read.Messages.Count == 0 && wait)
             {
                 Stderr.MarkupLine(timeout > 0
                     ? $"[cyan]Waiting up to {timeout}s for a message…[/]"
                     : "[cyan]Waiting for a message (no timeout — Ctrl+C to stop)…[/]");
-                var (satisfied, waited) = await store.WaitForPeer(channel, me.Sid, me.Role, receiveAfter, timeout, ct);
+                var (satisfied, waited) = await store.WaitForMessages(channel, timeout, messages =>
+                {
+                    read = delivery.ReadForContext(channel, me.Role, me.Sid, messages, receiveAfter, replay);
+                    return read.Messages.Count > 0 || messages.Any(message => message.Seq > lastSeen
+                        && AutomaticDelivery.IsFor(message, membership)
+                        && delivery.State(channel, me.Role, message) == DeliveryState.Submitted);
+                }, ct);
                 // Only reachable with a finite --timeout; an indefinite wait never returns unsatisfied.
                 if (!satisfied)
                 {
@@ -97,10 +114,9 @@ public static class RecvCommand
                     return 2; // timeout: nothing yet
                 }
                 snapshot = waited;
-                unread = snapshot.Where(m => m.Seq > receiveAfter
-                    && !store.IsSameSession(channel, m.Sid, me.Sid) && m.IsFor(me.Role)).ToList();
             }
 
+            var unread = read.Messages;
             if (unread.Count == 0)
             {
                 Stderr.MarkupLine("[grey]No new messages.[/]");
@@ -108,8 +124,9 @@ public static class RecvCommand
             }
 
             PrintMessages(unread, json);
+            foreach (var message in read.Claimed) delivery.MarkReceived(channel, me.Role, message);
             store.SetCursor(channel, me.Sid, Math.Max(emittedThrough, snapshot[^1].Seq));
-            var checkpoint = unread[^1].Seq;
+            var checkpoint = Math.Max(lastSeen, unread[^1].Seq);
             var wake = store.MembershipOf(channel, me.Role)?.Wake ?? "never";
             if (wake == "never")
                 Stderr.MarkupLine($"[cyan]Checkpoint:[/] {checkpoint} [grey]· foreground only: parley recv {Markup.Escape(channel)} --as {Markup.Escape(me.Role)} --last-seen {checkpoint} --wait[/]");

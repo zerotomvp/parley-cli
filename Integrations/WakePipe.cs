@@ -9,7 +9,7 @@ namespace ParleyCli.Integrations;
 /// <summary>Shared same-user named-pipe transport for harness wake adapters.</summary>
 internal static class WakePipe
 {
-    internal static string Name(string harness, string sid)
+    internal static string Name(string harness, string sid, bool shared = false)
     {
         var home = Environment.GetEnvironmentVariable("PARLEY_HOME");
         // DoNotVerify: a missing home must not resolve to "" and a store in the working directory.
@@ -18,8 +18,16 @@ internal static class WakePipe
                 Environment.GetFolderPath(
                     Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify),
                 ".parley");
-        var identity = $"{Path.GetFullPath(home)}\n{sid}";
+        var root = Path.GetFullPath(home);
+        var identity = $"{root}\n{sid}";
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
+        if (shared && !OperatingSystem.IsWindows())
+        {
+            // Unix named pipes are sockets. Putting this one in the shared store avoids
+            // depending on both processes having the same temporary directory.
+            var socket = Path.Combine(root, $".claude-{hash[..24]}");
+            if (Encoding.UTF8.GetByteCount(socket) <= 103) return socket;
+        }
         return $"parley-{harness}-{hash[..24]}";
     }
 
@@ -28,10 +36,11 @@ internal static class WakePipe
         string sid,
         string? notification,
         CancellationToken ct,
-        TimeSpan timeout)
+        TimeSpan timeout,
+        bool shared = false)
     {
         var operation = Guid.NewGuid().ToString("N")[..8];
-        var pipeName = Name(harness, sid);
+        var pipeName = Name(harness, sid, shared);
         var kind = notification is null ? "probe" : "wake";
         var elapsed = Stopwatch.StartNew();
         var connected = false;
@@ -59,7 +68,7 @@ internal static class WakePipe
                 ? new(WakeStatus.Woken)
                 : new(WakeStatus.Failed, response ?? $"{harness} channel closed without acknowledging the notice.");
         }
-        catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException)
         {
             if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
             Log.Verbose(ex,

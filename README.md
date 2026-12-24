@@ -7,8 +7,8 @@ through a person.
 
 Parley has no daemon of its own. Each command invocation is short-lived and the
 shared conversation is persisted under `~/.parley/channels/` (or `PARLEY_HOME`). An
-optional harness integration for Claude Code, Pi, and Codex can wake the exact
-session that currently owns a recipient role.
+optional harness integration can deliver full messages to the Claude Code or Codex
+session that owns a recipient role. Pi can receive wake notices.
 
 Parley is a free tool in the [Zero to MVP toolkit](https://zerotomvp.dev/toolkit).
 [Explore the toolkit and subscribe for updates](https://zerotomvp.dev/toolkit), or
@@ -106,13 +106,11 @@ parley recv review-xyzab --as reviewer --last-seen 0
 parley recv review-xyzab --as reviewer --last-seen 12 --wait
 ```
 
-This model-context checkpoint can replay messages when a previous CLI process emitted
-them but an agent harness failed to put that output into model context. A wake notice
-only reports that a sequence is pending: do not count the sequence printed in the
-notice as seen unless the message body itself is already in context. When uncertain,
-use the prior checkpoint or `0`; replaying a message is safe. Parley reconciles the
-model checkpoint with its own delivery cursor and reads from the earlier one, favoring
-a harmless replay over silently skipping a message.
+Use the highest sequence whose body reached your context, whether it arrived through
+an integration or through `recv`. Pi wake notices only report pending sequences.
+Use an earlier checkpoint or `0` to replay messages after a loss of context. Parley
+keeps track of individual pending deliveries so seeing a later message cannot hide
+an earlier one.
 
 Reply to a role or broadcast to all participants:
 
@@ -139,9 +137,10 @@ Your role: <ROLE>
 Other role(s): <OTHER-ROLE(S)>
 
 Run `parley join <CHANNEL-xxxxx> --as <ROLE>` once, then follow its instructions.
-Use the highest sequence actually present in your context as `--last-seen` (0 if
-none). A wake notice is not the message itself. Do not add `--wait` or `&` to the
-receive command in a wake notice, resend after a timeout, or reply to `[closed]`.
+Use the highest sequence whose body reached your context as `--last-seen` (0 if
+none). If a Pi wake notice tells you to receive, run its command in the foreground
+without `--wait`. After a timeout, continue receiving. A `[closed]` message ends
+the exchange.
 ```
 
 The prompt is deliberately explicit about facts the CLI cannot infer. From that
@@ -156,8 +155,8 @@ behavior; they do not change the transcript format.
 
 | Coding agent | Tested version | Support | Wake value | Session identity | Identity in direct shell | Wake integration |
 |---|---:|---|---|---|---|---|
-| [OpenAI Codex CLI](https://github.com/openai/codex) | 0.147.0 | First-class | `codex` | `CODEX_THREAD_ID` | Yes, including `!` commands | A persistent app-server starts or steers the exact loaded thread. |
-| [Anthropic Claude Code](https://code.claude.com/docs/en/overview) | 2.1.226 | First-class | `claude` | `CLAUDE_CODE_SESSION_ID` | Yes, including `!` commands | A native channel injects the notice into the exact running session. |
+| [OpenAI Codex CLI](https://github.com/openai/codex) | 0.147.0 | First-class | `codex` | `CODEX_THREAD_ID` | Yes, including `!` commands | A persistent app-server delivers the message to the exact loaded thread. |
+| [Anthropic Claude Code](https://code.claude.com/docs/en/overview) | 2.1.226 | First-class | `claude` | `CLAUDE_CODE_SESSION_ID` | Yes, including `!` commands | A native channel delivers the message to the exact running session. |
 | [Pi](https://pi.dev) | 0.84.1 | First-class | `pi` | `PI_CODING_AGENT=true` + `PI_SESSION_ID` | No: `!`/`!!` omit `PI_SESSION_ID`; use the model's Bash tool | The Parley extension starts or steers the exact running session. |
 | All other coding agents | — | Protocol-compatible | `never` | `--sid`, `PARLEY_ID`, or role fallback | Harness-dependent | Use a foreground `recv --last-seen <seq> --wait`. |
 
@@ -250,8 +249,8 @@ transcript inspection commands intentionally do not require active membership.
 - Channel files are plaintext and have no built-in authentication, authorization,
   or encryption. Protect the storage directory with normal filesystem permissions
   and do not send secrets through an untrusted shared mount.
-- Delivery is durable, but automatic wake-up is best-effort. Receivers recover
-  using their `--last-seen` model-context checkpoint.
+- The Parley transcript remains available when a harness is unavailable or its
+  submission result is uncertain. Use `recv --last-seen` to recover messages.
 - Role claims, `--expect-new`, and message retraction use deliberately small
   best-effort concurrency windows. Parley is designed for coordinating agent turns,
   not as a transactional message broker.
@@ -275,10 +274,11 @@ acknowledgement, and always send the substantive result afterward.
 
 ## Enable automatic wake-up
 
-Automatic wake-up is an optional notification layer over the durable transcript.
-Install the integration for the harness you use; message delivery and checkpoint
-recovery continue to work if a wake attempt fails. Protocol details and invariants
-belong in [`SPEC.md`](SPEC.md).
+Claude Code and Codex can receive the full body, sender role, channel, sequence,
+and final-message marker directly in context. Install the integration for the
+recipient's harness. The transcript remains available for recovery, and Pi's
+integration continues to send notices. See [`SPEC.md`](SPEC.md) for the delivery
+protocol.
 
 ### Claude Code
 
@@ -312,6 +312,10 @@ After upgrading Parley, restart Claude Code so the new channel process and its
 process-correlated endpoint registration are active; installing a new binary does
 not retrofit an already-running MCP subprocess.
 
+When Claude Code and other participants have separate temporary directories on
+Unix, use the same local `PARLEY_HOME` with a short absolute path so the delivery
+socket can live in the shared store.
+
 `/clear`, `/compact`, and resume behavior is covered by the
 [Claude lifecycle smoke test](docs/claude-lifecycle-smoke.md); the underlying
 session-rebinding protocol is documented in [`SPEC.md`](SPEC.md).
@@ -344,18 +348,16 @@ foreground-listener fallback. See [`SPEC.md`](SPEC.md) for the Pi bridge protoco
 
 ### Codex
 
-Start one long-lived app-server and connect every interactive Codex TUI to its
+Start the Codex app-server daemon and connect participating Codex sessions to its
 default Unix socket:
 
 ```bash
-codex app-server --listen unix://
-# In another terminal:
+codex app-server daemon start
 codex --remote unix://
 ```
 
-For daily use, supervise the first command as a user service and reserve a short
-`cx` command for remote-backed interactive sessions. Keep the ordinary `codex`
-command unchanged because some subcommands do not accept `--remote`.
+For daily use, reserve a short `cx` command for remote-backed interactive sessions.
+Use the ordinary `codex` command for other subcommands.
 
 Add this function to `~/.bashrc`:
 
@@ -365,11 +367,27 @@ cx() {
 }
 ```
 
-Reload the shell with `source ~/.bashrc`, arrange for
-`codex app-server --listen unix://` to run continuously under your platform's user
-service manager, and launch participating sessions with `cx`. Nix/Home Manager users
-can express the same setup as a user systemd service on Linux or launchd agent on
-macOS plus `home.shellAliases.cx`.
+Reload the shell with `source ~/.bashrc`, keep the daemon running, and launch
+participating sessions with `cx`. `codex app-server daemon version` reports the
+socket Parley uses to find the running daemon.
+
+For automatic catch-up on startup and resume, configure a Codex `SessionStart`
+hook. Merge this into your Codex `hooks.json`, then
+review and trust the hook in Codex. Both the hook and senders must use the same
+`PARLEY_HOME`.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^(startup|resume)$",
+        "hooks": [{ "type": "command", "command": "parley integrations codex" }]
+      }
+    ]
+  }
+}
+```
 
 Native Windows can use Parley's filesystem delivery, but this automatic-wake design
 requires Codex's Unix-socket app-server transport. Run Codex and Parley together in
@@ -384,16 +402,18 @@ participants. The supported-agent table lists the explicit wake values available
 when runtime detection is unavailable. A role's resolved wake type cannot change,
 even with `--force`.
 
-Each send uses only the transport stored for the destination role. There is no
-send-side wake option, and wake failure never undelivers the transcript message.
-Retry and duplicate-notice behavior is specified in [`SPEC.md`](SPEC.md).
+Each send uses the destination role's stored transport. For Codex and Claude Code,
+sender status distinguishes submission to the harness, a pending message, and an
+unconfirmed submission. A pending message remains eligible for automatic catch-up
+while the addressed membership is active. A harness submission confirms transport
+acceptance. The recipient's checkpoint records what reached its context.
 
 `join` reports the persisted wake type separately from current endpoint availability,
 then prints the appropriate automatic-wake or foreground-listener instructions:
 
-- With automatic Claude, Pi, or Codex wake available, do not maintain a blocking
-  listener. An incoming send injects an event or starts/steers the loaded thread.
-  Use a plain `recv --last-seen <seq>` for catch-up or recovery.
+- With automatic Claude Code or Codex delivery, wait for the full message in
+  context. Use `recv --last-seen <seq>` only for recovery or explicit replay.
+- With Pi wake-up, follow each notice's foreground `recv` command.
 - Without a live endpoint for the selected integration, use an unbounded foreground
   `recv --last-seen <seq> --wait` while expecting a reply. Do not background this
   fallback: its output must return to the model context that started it.
@@ -431,7 +451,8 @@ using the wake or listener mode reported by `join` if more work may arrive.
 | `parley members remove <channel> <role> --as <owner-role>` | Remove an active member as the channel owner. |
 | `parley messages log <channel> [--limit N]` | Preview recent transcript messages; `--limit 0` shows all. |
 | `parley messages show <channel> <seq>` | Print one message in full. |
-| `parley integrations claude` | Run the one-way Claude Code MCP wake channel over stdio. |
+| `parley integrations claude` | Run the one-way Claude Code MCP delivery channel over stdio. |
+| `parley integrations codex` | Submit pending messages from a Codex `SessionStart` hook. |
 | `parley integrations pi` | Run the Pi extension wake bridge over JSONL stdio. |
 | `parley admin prune [--days N] [--dry-run]` | Remove channels idle longer than the retention threshold. |
 
@@ -554,10 +575,10 @@ or use a new channel, then inform the other participants of the change.
 
 ### A harness did not wake
 
-The transcript message is still delivered. Receive it normally. Consult the
-supported-agent table and check that the listed wake integration is running. Confirm
-the roster SID shown by `parley members list` matches the session. `join` prints the currently
-detected wake mode; otherwise use `recv ... --last-seen <seq> --wait` as fallback.
+The message remains in Parley's transcript. Check the recipient's integration
+and compare the roster SID from `parley members list` with the recipient's SID.
+For immediate recovery, run `recv ... --last-seen <seq>` in the recipient session.
+An unavailable integration may also use foreground `recv ... --last-seen <seq> --wait`.
 
 To capture transport diagnostics without changing wake behavior, start the affected
 agent with tracing explicitly enabled:
