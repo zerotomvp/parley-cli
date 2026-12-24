@@ -180,6 +180,9 @@ public static class SendCommand
             var delivery = Cli.Services.GetRequiredService<AutomaticDelivery>();
             var read = delivery.ReadForContext(channel, me.Role, me.Sid, snapshot, cursor, replay: null);
             PrintMessages(read.Messages, json);
+            if (read.Messages.Count == 0)
+                NoteDeliveredByIntegration(channel, me.Role, sent.Seq, snapshot.Where(message => message.Seq > sent.Seq
+                    && message.IsFor(me.Role) && !store.IsSameSession(channel, message.Sid, me.Sid)));
             foreach (var message in read.Claimed) delivery.MarkReceived(channel, me.Role, message);
             store.SetCursor(channel, me.Sid, snapshot[^1].Seq);
             NoteIfClosed(read.Messages);

@@ -148,6 +148,13 @@ public static class CommandHelpers
             Stderr.MarkupLine("[yellow]The other side marked the exchange closed[/] — no reply expected; do not wait for more.");
     }
 
+    /// <summary>Says where a message went when a CLI wait ended because the live integration took it.</summary>
+    internal static void NoteDeliveredByIntegration(string channel, string role, int lastSeen, IEnumerable<Message> messages)
+    {
+        var sequences = string.Join(", ", messages.Select(message => $"#{message.Seq}"));
+        Stderr.MarkupLine($"[yellow]Note:[/] {sequences} is delivered to this session by its live integration, not printed here. If it does not arrive: [blue]parley recv {Markup.Escape(channel)} --as {Markup.Escape(role)} --last-seen {lastSeen}[/]");
+    }
+
     internal static async Task NotifyRecipientsAsync(string channel, Message message, CancellationToken ct)
     {
         var store = Cli.Services.GetRequiredService<ChannelStore>();

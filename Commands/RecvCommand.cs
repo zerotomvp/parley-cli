@@ -119,6 +119,12 @@ public static class RecvCommand
                     return 2; // timeout: nothing yet
                 }
                 snapshot = waited;
+                if (read.Messages.Count == 0)
+                {
+                    NoteDeliveredByIntegration(channel, me.Role, lastSeen,
+                        waited.Where(message => message.Seq > lastSeen && AutomaticDelivery.IsFor(message, membership)));
+                    return 0;
+                }
             }
 
             var unread = read.Messages;

@@ -311,6 +311,31 @@ public sealed class ClaudeAutomaticDeliveryTests
         Assert.Contains("recoverable body", received.Stdout);
     }
 
+    [Fact]
+    public async Task A_wait_that_ends_by_automatic_delivery_says_where_the_message_went()
+    {
+        using var cli = new CliSandbox();
+        var channel = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await JoinAsync(cli);
+            await InitializeAsync(channel.Process);
+            var receiver = cli.Start("recv", "delivery", "--as", "recipient", "--sid", "recipient-sid",
+                "--last-seen", "0", "--wait", "--timeout", "10");
+            await Task.Delay(1000);
+            (await SendAsync(cli, "taken by one path")).ShouldSucceed();
+            var received = await receiver.Completion;
+            received.ShouldSucceed();
+            // Either path may win; the receiver must account for the message in both cases.
+            if (!received.Stdout.Contains("taken by one path"))
+            {
+                Assert.Contains("#1 is delivered to this session by its live integration", received.Stderr.ReplaceLineEndings(" "));
+                Assert.DoesNotContain("No new messages", received.Stderr);
+            }
+        }
+        finally { await StopAsync(channel); }
+    }
+
     private static async Task WaitForEndpointAsync(CliSandbox cli)
     {
         for (var attempt = 0; attempt < 100; attempt++)
