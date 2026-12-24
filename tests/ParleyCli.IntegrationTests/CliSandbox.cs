@@ -182,11 +182,15 @@ internal sealed class RunningCli
     public RunningCli(Process process, bool captureOutput = true)
     {
         Process = process;
-        Completion = captureOutput ? CompleteAsync(process) : WaitOnlyAsync(process);
+        // An interactive process lives for the whole test, so its exit limit starts when the test
+        // awaits the exit. From the start of the process, the limit would kill it under a slow test.
+        _completion = captureOutput ? CompleteAsync(process) : null;
     }
 
+    private Task<CliResult>? _completion;
+
     public Process Process { get; }
-    public Task<CliResult> Completion { get; }
+    public Task<CliResult> Completion => _completion ??= WaitOnlyAsync(Process);
 
     private static async Task<CliResult> WaitOnlyAsync(Process process)
     {
