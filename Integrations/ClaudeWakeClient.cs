@@ -19,7 +19,9 @@ public sealed class ClaudeWakeClient : IWakeClient
         WakePipe.SendAsync(DeliveryPipeHarness, sid, $"{channel} {role}", ct, TimeSpan.FromSeconds(2), shared: true);
 
     internal const string RebindPrefix = "@parley/rebind:";
-    internal const string DeliveryPipeHarness = "claude-delivery";
+    // Short: this name becomes a socket path in the temporary directory when the store's path is
+    // too long, and macOS allows 104 characters, 49 of which its temporary directory takes.
+    internal const string DeliveryPipeHarness = "claude-msg";
 
     internal static string PipeName(string sid) => WakePipe.Name("claude", sid);
 }

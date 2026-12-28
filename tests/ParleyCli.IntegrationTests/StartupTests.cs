@@ -12,6 +12,8 @@ public sealed class StartupTests
     public async Task Help_version_and_parse_errors_work_with_a_read_only_config_folder(
         int expectedExitCode, params string[] arguments)
     {
+        // Windows has no Unix file modes and takes the config folder from the user profile.
+        if (OperatingSystem.IsWindows()) return;
         using var cli = new CliSandbox();
         var config = Path.Combine(cli.Store, "read-only-config");
         Directory.CreateDirectory(config);
@@ -23,7 +25,7 @@ public sealed class StartupTests
             Assert.True(result.ExitCode == expectedExitCode,
                 $"Expected exit code {expectedExitCode}, got {result.ExitCode}.\nstderr:\n{result.Stderr}");
             Assert.DoesNotContain("Exception", result.Stderr);
-            Assert.False(Directory.Exists(Path.Combine(config, "parley-cli")));
+            Assert.False(Directory.Exists(Path.Combine(ApplicationData(config), "parley-cli")));
         }
         finally
         {
@@ -35,6 +37,7 @@ public sealed class StartupTests
     [Fact]
     public async Task A_missing_config_folder_is_created_for_the_log_instead_of_logging_beside_the_working_directory()
     {
+        if (OperatingSystem.IsWindows()) return;
         using var cli = new CliSandbox();
         var config = Path.Combine(cli.Store, "missing-config");
         var environment = ConfigFolder(config);
@@ -43,7 +46,7 @@ public sealed class StartupTests
         var result = await cli.RunWithEnvironmentAsync(environment, "--version");
 
         result.ShouldSucceed();
-        var logs = Path.Combine(config, "parley-cli", "logs");
+        var logs = Path.Combine(ApplicationData(config), "parley-cli", "logs");
         Assert.True(Directory.Exists(logs) && Directory.EnumerateFiles(logs, "parley-cli-*.log").Any(),
             $"Expected a log file under {logs}.\nstderr:\n{result.Stderr}");
     }
@@ -51,13 +54,14 @@ public sealed class StartupTests
     [Fact]
     public async Task Help_does_not_run_the_update_check_but_the_command_does()
     {
+        if (OperatingSystem.IsWindows()) return;
         using var cli = new CliSandbox();
         var config = Path.Combine(cli.Store, "update-config");
         var environment = ConfigFolder(config);
         // No config file, so update checks are on; the unreachable proxy keeps any request local.
         environment["PARLEY_CONFIG"] = Path.Combine(cli.Store, "no-such-config.json");
         environment["HTTPS_PROXY"] = "http://127.0.0.1:9";
-        var updateLock = Path.Combine(config, "parley-cli", "update-check.json.lock");
+        var updateLock = Path.Combine(ApplicationData(config), "parley-cli", "update-check.json.lock");
 
         var help = await cli.RunWithEnvironmentAsync(environment, "join", "--help");
 
@@ -117,6 +121,10 @@ public sealed class StartupTests
 
     private static Dictionary<string, string> ConfigFolder(string path) => new()
     {
-        ["XDG_CONFIG_HOME"] = path
+        // .NET reads XDG_CONFIG_HOME on Linux only; on macOS the folder follows HOME.
+        [OperatingSystem.IsMacOS() ? "HOME" : "XDG_CONFIG_HOME"] = path
     };
+
+    private static string ApplicationData(string path) =>
+        OperatingSystem.IsMacOS() ? Path.Combine(path, "Library", "Application Support") : path;
 }

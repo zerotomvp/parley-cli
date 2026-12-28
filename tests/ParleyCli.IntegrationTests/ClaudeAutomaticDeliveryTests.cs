@@ -38,7 +38,7 @@ public sealed class ClaudeAutomaticDeliveryTests
     public async Task Delivery_connects_when_sender_and_helper_use_different_temp_directories()
     {
         if (OperatingSystem.IsWindows()) return;
-        using var cli = new CliSandbox();
+        using var cli = new CliSandbox(shortStore: true);
         var helperTemp = Path.Combine(cli.Store, "helper-temp");
         var senderTemp = Path.Combine(cli.Store, "sender-temp");
         Directory.CreateDirectory(helperTemp);
@@ -55,6 +55,53 @@ public sealed class ClaudeAutomaticDeliveryTests
             Assert.Contains("different temp directories", await ReadNotificationAsync(channel.Process));
         }
         finally { await StopAsync(channel); }
+    }
+
+    [Fact]
+    public async Task Delivery_works_from_the_temporary_directory_when_the_store_path_is_too_long()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var cli = new CliSandbox();
+        var store = Path.Combine(cli.Store, new string('s', 100));
+        // As long as macOS's per-user temporary directory, with Linux's four extra characters.
+        var length = OperatingSystem.IsMacOS() ? 48 : 52;
+        var temp = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        var padding = length - temp.Length - 1;
+        if (padding > 0) temp = Path.Combine(temp, Guid.NewGuid().ToString("N").PadRight(padding, 't')[..padding]);
+        Directory.CreateDirectory(temp);
+        var environment = new Dictionary<string, string> { ["PARLEY_HOME"] = store, ["TMPDIR"] = temp };
+        var channel = cli.StartInteractiveWithEnvironment(environment, "integrations", "claude", "--sid", "recipient-sid");
+        try
+        {
+            await JoinAsync(cli, environment);
+            await InitializeAsync(channel.Process);
+            var sent = await SendAsync(cli, "through the temporary directory", environment);
+            sent.ShouldSucceed();
+            Assert.Contains("submitted to recipient through Claude Code channel", sent.Stderr.ReplaceLineEndings(" "));
+            Assert.Contains("through the temporary directory", await ReadNotificationAsync(channel.Process));
+        }
+        finally
+        {
+            await StopAsync(channel);
+            if (padding > 0) Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Join_and_send_work_when_no_socket_path_fits()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var cli = new CliSandbox();
+        var temp = Path.Combine(cli.Store, new string('t', 100));
+        Directory.CreateDirectory(temp);
+        var environment = new Dictionary<string, string>
+            { ["PARLEY_HOME"] = Path.Combine(cli.Store, new string('s', 100)), ["TMPDIR"] = temp };
+
+        await JoinAsync(cli, environment);
+        var sent = await SendAsync(cli, "kept in the transcript", environment);
+
+        sent.ShouldSucceed();
+        Assert.Contains("automatic delivery to recipient is pending", sent.Stderr.ReplaceLineEndings(" "));
     }
 
     [Fact]
@@ -373,7 +420,9 @@ public sealed class ClaudeAutomaticDeliveryTests
     [Fact]
     public async Task A_restarted_helper_stays_reachable_after_its_predecessor_exits()
     {
-        using var cli = new CliSandbox();
+        // Windows pipes are not files, so an exiting helper cannot remove another one's path.
+        if (OperatingSystem.IsWindows()) return;
+        using var cli = new CliSandbox(shortStore: true);
         await JoinAsync(cli);
         var old = cli.StartInteractive("integrations", "claude", "--sid", "recipient-sid");
         await InitializeAsync(old.Process);
@@ -395,7 +444,7 @@ public sealed class ClaudeAutomaticDeliveryTests
     public async Task Verified_session_rotation_keeps_pending_delivery()
     {
         if (OperatingSystem.IsWindows()) return;
-        using var cli = new CliSandbox();
+        using var cli = new CliSandbox(shortStore: true);
         const string agents = """[{"pid":4242,"sessionId":"SID","startedAt":123456}]""";
         cli.ConfigureClaudeAgents(agents.Replace("SID", "recipient-sid"));
         await JoinAsync(cli);
@@ -495,14 +544,15 @@ public sealed class ClaudeAutomaticDeliveryTests
         throw new Xunit.Sdk.XunitException("The delivery endpoint did not appear.");
     }
 
-    private static async Task JoinAsync(CliSandbox cli)
+    private static async Task JoinAsync(CliSandbox cli, Dictionary<string, string>? environment = null)
     {
-        (await cli.RunAsync("join", "delivery", "--as", "sender", "--sid", "sender-sid", "--wake", "never")).ShouldSucceed();
-        (await cli.RunAsync("join", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--wake", "claude")).ShouldSucceed();
+        environment ??= [];
+        (await cli.RunWithEnvironmentAsync(environment, "join", "delivery", "--as", "sender", "--sid", "sender-sid", "--wake", "never")).ShouldSucceed();
+        (await cli.RunWithEnvironmentAsync(environment, "join", "delivery", "--as", "recipient", "--sid", "recipient-sid", "--wake", "claude")).ShouldSucceed();
     }
 
-    private static Task<CliResult> SendAsync(CliSandbox cli, string body) =>
-        cli.RunAsync("send", "delivery", "--as", "sender", "--sid", "sender-sid", "--to", "recipient", "-m", body);
+    private static Task<CliResult> SendAsync(CliSandbox cli, string body, Dictionary<string, string>? environment = null) =>
+        cli.RunWithEnvironmentAsync(environment ?? [], "send", "delivery", "--as", "sender", "--sid", "sender-sid", "--to", "recipient", "-m", body);
 
     private static async Task InitializeAsync(Process process)
     {

@@ -75,6 +75,12 @@ internal static class WakePipe
                 ? new(WakeStatus.Woken)
                 : new(WakeStatus.Failed, response ?? $"{harness} channel closed without acknowledging the notice.");
         }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            Log.Verbose(ex, "[trace] {Harness} pipe client {Operation} has no usable path; pipe={Pipe}",
+                harness, operation, pipeName);
+            return new(WakeStatus.Unavailable);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException)
         {
             if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);

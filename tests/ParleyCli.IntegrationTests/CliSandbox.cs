@@ -10,10 +10,14 @@ internal sealed class CliSandbox : IDisposable
     private readonly string _fileName;
     private readonly string[] _prefixArguments;
 
-    public CliSandbox()
+    /// <param name="shortStore">Keep the store path short enough to hold the delivery socket.
+    /// macOS's own temporary directory is too long for that.</param>
+    public CliSandbox(bool shortStore = false)
     {
         _root = FindRepositoryRoot();
-        _store = Path.Combine(Path.GetTempPath(), $"parley-tests-{Guid.NewGuid():N}");
+        _store = shortStore && OperatingSystem.IsMacOS()
+            ? $"/tmp/parley-{Guid.NewGuid().ToString("N")[..12]}"
+            : Path.Combine(Path.GetTempPath(), $"parley-tests-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_store);
         var configFile = Path.Combine(_store, "config", "parley-cli", "config.json");
         Directory.CreateDirectory(Path.GetDirectoryName(configFile)!);
