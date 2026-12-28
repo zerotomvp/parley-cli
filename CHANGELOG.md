@@ -3,13 +3,6 @@
 All notable changes to Parley are generated from Git commit subjects and release tags.
 Internal-only test, chore, CI, style, refactor, and merge commits are omitted.
 
-## [2.3.1] - 2026-12-28
-
-### Bug fixes
-
-- keep the delivery socket's path within macOS's limit ([`d04686e`](https://github.com/zerotomvp/parley-cli/commit/d04686e51ad9a1fd97eb7b7d52d49004403d19cb))
-- retry a file replacement that Windows refuses while a reader has it open ([`6479bf2`](https://github.com/zerotomvp/parley-cli/commit/6479bf29c7e7af5462bdb505bdfd04551d8824b9))
-
 ## [2.3.0] - 2026-12-28
 
 ### Features
@@ -28,6 +21,8 @@ Internal-only test, chore, CI, style, refactor, and merge commits are omitted.
 - recover a message whose earlier recovery died ([`d9a7807`](https://github.com/zerotomvp/parley-cli/commit/d9a7807227e441af0e32de64835bdaa6175dde9a))
 - end a wait with a message whose submission was not confirmed ([`caf59e2`](https://github.com/zerotomvp/parley-cli/commit/caf59e2775562d542522d77f43617c218119e9d2))
 - say when a wait ended because the integration took the message ([`d2b2860`](https://github.com/zerotomvp/parley-cli/commit/d2b2860f46256c6366a7c9004875147a33d03e6f))
+- keep the delivery socket's path within macOS's limit ([`d04686e`](https://github.com/zerotomvp/parley-cli/commit/d04686e51ad9a1fd97eb7b7d52d49004403d19cb))
+- retry a file replacement that Windows refuses while a reader has it open ([`6479bf2`](https://github.com/zerotomvp/parley-cli/commit/6479bf29c7e7af5462bdb505bdfd04551d8824b9))
 
 ### Documentation
 
@@ -227,4 +222,3 @@ Internal-only test, chore, CI, style, refactor, and merge commits are omitted.
 [2.1.1]: https://github.com/zerotomvp/parley-cli/compare/v2.1.0...v2.1.1
 [2.2.0]: https://github.com/zerotomvp/parley-cli/compare/v2.1.1...v2.2.0
 [2.3.0]: https://github.com/zerotomvp/parley-cli/compare/v2.2.0...v2.3.0
-[2.3.1]: https://github.com/zerotomvp/parley-cli/compare/v2.3.0...v2.3.1

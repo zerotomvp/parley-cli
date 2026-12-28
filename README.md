@@ -327,7 +327,7 @@ Install Parley's Pi package from the same release as the CLI, then restart Pi (o
 run `/reload` in an existing session):
 
 ```bash
-pi install git:github.com/zerotomvp/parley-cli@v2.3.1
+pi install git:github.com/zerotomvp/parley-cli@v2.3.0
 ```
 
 The package starts Parley's local wake helper with each Pi session. The wake notice
