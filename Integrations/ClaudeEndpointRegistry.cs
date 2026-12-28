@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ParleyCli.Channels;
 using ParleyCli.Serialization;
 using Serilog;
 
@@ -114,7 +115,7 @@ public sealed class ClaudeEndpointRegistry(ClaudeAgentDiscovery discovery)
         {
             File.WriteAllText(temp, JsonSerializer.Serialize(
                 registration, ParleyJsonContext.Default.ClaudeEndpointRegistration));
-            File.Move(temp, path, overwrite: true);
+            AtomicFile.Replace(temp, path);
         }
         finally
         {

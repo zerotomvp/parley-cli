@@ -182,7 +182,7 @@ internal sealed class AutomaticDelivery(ChannelStore store)
         try
         {
             File.WriteAllText(temp, state.ToString());
-            File.Move(temp, path, overwrite: true);
+            AtomicFile.Replace(temp, path);
         }
         finally { File.Delete(temp); }
     }

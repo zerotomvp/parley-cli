@@ -492,7 +492,7 @@ public class ChannelStore
         try
         {
             File.WriteAllText(temp, Math.Max(seq, GetCursor(channel, sid)).ToString());
-            File.Move(temp, target, overwrite: true);
+            AtomicFile.Replace(temp, target);
         }
         finally { File.Delete(temp); }
     }
@@ -607,7 +607,7 @@ public class ChannelStore
                           m.Id, m.DeliveryTargets),
                       ParleyJsonContext.Default.MessageWire))) + "\n";
         File.WriteAllText(tmp, body);
-        File.Move(tmp, path, overwrite: true);
+        AtomicFile.Replace(tmp, path);
 
         ClampCursors(channel, all.Count); // seqs are contiguous 1..N, so the new max seq == remaining count
         return popped;
