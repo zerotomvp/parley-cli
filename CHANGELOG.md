@@ -3,6 +3,12 @@
 All notable changes to Parley are generated from Git commit subjects and release tags.
 Internal-only test, chore, CI, style, refactor, and merge commits are omitted.
 
+## [2.3.1] - 2026-12-28
+
+### Bug fixes
+
+- keep the delivery socket's path within macOS's limit ([`d04686e`](https://github.com/zerotomvp/parley-cli/commit/d04686e51ad9a1fd97eb7b7d52d49004403d19cb))
+
 ## [2.3.0] - 2026-12-28
 
 ### Features
@@ -220,3 +226,4 @@ Internal-only test, chore, CI, style, refactor, and merge commits are omitted.
 [2.1.1]: https://github.com/zerotomvp/parley-cli/compare/v2.1.0...v2.1.1
 [2.2.0]: https://github.com/zerotomvp/parley-cli/compare/v2.1.1...v2.2.0
 [2.3.0]: https://github.com/zerotomvp/parley-cli/compare/v2.2.0...v2.3.0
+[2.3.1]: https://github.com/zerotomvp/parley-cli/compare/v2.3.0...v2.3.1
