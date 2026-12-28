@@ -3,6 +3,29 @@
 All notable changes to Parley are generated from Git commit subjects and release tags.
 Internal-only test, chore, CI, style, refactor, and merge commits are omitted.
 
+## [2.3.0] - 2026-12-28
+
+### Features
+
+- deliver full messages into Claude Code and Codex sessions ([`059118b`](https://github.com/zerotomvp/parley-cli/commit/059118b1f43b67641ffc24162070f13e806f7762))
+- name the previous message in each delivered header ([`98cbc4a`](https://github.com/zerotomvp/parley-cli/commit/98cbc4ae400b230b6802ced577701c6baafcd053))
+- say which earlier messages a session has not received ([`868bc05`](https://github.com/zerotomvp/parley-cli/commit/868bc055c3744016fcd7aeb129d6204f868d0508))
+
+### Bug fixes
+
+- start without a writable config folder and turn response files off ([`d7ed9b9`](https://github.com/zerotomvp/parley-cli/commit/d7ed9b939c5e5e69f524a6c14d78f2a33775b91d))
+- never keep channel state in the working directory ([`7c29c0a`](https://github.com/zerotomvp/parley-cli/commit/7c29c0a03863ddc18d42d12102b3c010a5544d85))
+- stay reachable after a restarted helper's predecessor exits ([`f012572`](https://github.com/zerotomvp/parley-cli/commit/f0125726c1a43d47566288ce57548586c6fffa4a))
+- keep delivering when one channel's state is unusable ([`b120ee1`](https://github.com/zerotomvp/parley-cli/commit/b120ee167631b92d65a097ed4190616115915986))
+- drain a rotated session's pending messages after the handshake ([`caecd4a`](https://github.com/zerotomvp/parley-cli/commit/caecd4af2f81d2edc5038cbe071106cbec728ab4))
+- recover a message whose earlier recovery died ([`d9a7807`](https://github.com/zerotomvp/parley-cli/commit/d9a7807227e441af0e32de64835bdaa6175dde9a))
+- end a wait with a message whose submission was not confirmed ([`caf59e2`](https://github.com/zerotomvp/parley-cli/commit/caf59e2775562d542522d77f43617c218119e9d2))
+- say when a wait ended because the integration took the message ([`d2b2860`](https://github.com/zerotomvp/parley-cli/commit/d2b2860f46256c6366a7c9004875147a33d03e6f))
+
+### Documentation
+
+- say that a wait taken by the integration prints no body ([`4068c26`](https://github.com/zerotomvp/parley-cli/commit/4068c26876263c8d113c9ffd62d467721e491655))
+
 ## [2.2.0] - 2026-08-25
 
 ### Features
@@ -196,3 +219,4 @@ Internal-only test, chore, CI, style, refactor, and merge commits are omitted.
 [2.1.0]: https://github.com/zerotomvp/parley-cli/compare/v2.0.0...v2.1.0
 [2.1.1]: https://github.com/zerotomvp/parley-cli/compare/v2.1.0...v2.1.1
 [2.2.0]: https://github.com/zerotomvp/parley-cli/compare/v2.1.1...v2.2.0
+[2.3.0]: https://github.com/zerotomvp/parley-cli/compare/v2.2.0...v2.3.0
