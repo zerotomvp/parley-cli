@@ -8,6 +8,7 @@ Internal-only test, chore, CI, style, refactor, and merge commits are omitted.
 ### Bug fixes
 
 - keep the delivery socket's path within macOS's limit ([`d04686e`](https://github.com/zerotomvp/parley-cli/commit/d04686e51ad9a1fd97eb7b7d52d49004403d19cb))
+- retry a file replacement that Windows refuses while a reader has it open ([`6479bf2`](https://github.com/zerotomvp/parley-cli/commit/6479bf29c7e7af5462bdb505bdfd04551d8824b9))
 
 ## [2.3.0] - 2026-12-28
 
